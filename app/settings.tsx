@@ -40,6 +40,7 @@ export default function SettingsScreen() {
   const [updateMsg, setUpdateMsg] = useState('');
   const [releaseInfo, setReleaseInfo] = useState<ReleaseInfo | null>(null);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [showAccountForm, setShowAccountForm] = useState(!auth.loggedIn);
 
   const handleCheckUpdate = async () => {
     setCheckingUpdate(true);
@@ -76,6 +77,7 @@ export default function SettingsScreen() {
     try {
       await login(username.trim(), password, baseUrl.trim() || DEFAULT_ICETV_BASE_URL);
       setPassword('');
+      setShowAccountForm(false);
       setMsg('登录成功，已启用豆瓣推荐与 IceTV 搜索');
     } catch (e: any) {
       setIsErr(true);
@@ -87,6 +89,7 @@ export default function SettingsScreen() {
 
   const handleLogout = async () => {
     await logout();
+    setShowAccountForm(true);
     setIsErr(false);
     setMsg('已退出登录');
   };
@@ -116,21 +119,35 @@ export default function SettingsScreen() {
               </Text>
             </View>
             {auth.loggedIn && (
-              <Pressable
-                onPress={handleLogout}
-                onFocus={() => setFocusedKey('logout')}
-                onBlur={() => setFocusedKey(null)}
-                style={[styles.logoutBtn, focusedKey === 'logout' && styles.focusRing]}
-              >
-                <LogOut size={14} color={ICE_COLORS.rose400} />
-                <Text style={styles.logoutText}>退出</Text>
-              </Pressable>
+              <View style={styles.batchBtns}>
+                <Pressable
+                  onPress={() => setShowAccountForm((v) => !v)}
+                  onFocus={() => setFocusedKey('toggleForm')}
+                  onBlur={() => setFocusedKey(null)}
+                  style={[styles.smallBtn, focusedKey === 'toggleForm' && styles.focusRing]}
+                >
+                  <Text style={styles.smallBtnText}>
+                    {showAccountForm ? '收起表单' : '切换账号'}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={handleLogout}
+                  onFocus={() => setFocusedKey('logout')}
+                  onBlur={() => setFocusedKey(null)}
+                  style={[styles.logoutBtn, focusedKey === 'logout' && styles.focusRing]}
+                >
+                  <LogOut size={14} color={ICE_COLORS.rose400} />
+                  <Text style={styles.logoutText}>退出</Text>
+                </Pressable>
+              </View>
             )}
           </View>
 
-          <View style={styles.divider} />
+          {showAccountForm && (
+            <>
+              <View style={styles.divider} />
 
-          <View style={styles.formBlock}>
+              <View style={styles.formBlock}>
             <View style={styles.inputRow}>
               <View style={styles.rowIcon}>
                 <Globe size={16} color={ICE_COLORS.gray[300]} />
@@ -200,6 +217,8 @@ export default function SettingsScreen() {
               )}
             </View>
           </View>
+            </>
+          )}
         </View>
 
         {/* App Update Group */}

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  AppState,
   BackHandler,
   FlatList,
   HWEvent,
@@ -12,6 +13,7 @@ import {
   useTVEventHandler,
   View,
 } from 'react-native';
+import { useIsFocused } from '@react-navigation/native';
 import { TVPressable as Pressable } from '@/components/ice/TVPressable';
 import { ResizeMode, Video } from 'expo-av';
 import { useKeepAwake } from 'expo-keep-awake';
@@ -32,6 +34,7 @@ import {
 } from 'lucide-react-native';
 import { ICE_COLORS } from '@/constants/IceTheme';
 import { IceTopNav } from '@/components/ice/IceTopNav';
+import { iceRemoteService } from '@/services/iceRemote';
 import { icetvClient } from '@/services/icetv';
 import { fetchM3uChannels } from '@/services/liveM3u';
 import { CHROME_UA } from '@/services/sources';
@@ -118,6 +121,7 @@ export default function LiveScreen() {
   const [customM3uUrl, setCustomM3uUrl] = useState(savedLiveUrl);
   const [channels, setChannels] = useState<LiveChannelGroup[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
+  const [showSearch, setShowSearch] = useState(false);
   const [favoriteKeys, setFavoriteKeys] = useState<Record<string, boolean>>({});
   const [activeTab, setActiveTab] = useState<'channels' | 'epg' | 'sources'>('channels');
 
@@ -137,12 +141,39 @@ export default function LiveScreen() {
   const [showFsBanner, setShowFsBanner] = useState(true);
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const fsBannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const videoRef = useRef<Video>(null);
+  const isScreenFocused = useIsFocused();
+  const [appActive, setAppActive] = useState(AppState.currentState === 'active');
 
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (next) => {
+      const active = next === 'active';
+      setAppActive(active);
+      if (!active) {
+        videoRef.current?.stopAsync().catch(() => {});
+        videoRef.current?.unloadAsync().catch(() => {});
+      }
+    });
+    return () => {
+      sub.remove();
+      videoRef.current?.stopAsync().catch(() => {});
+      videoRef.current?.unloadAsync().catch(() => {});
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isScreenFocused) {
+      videoRef.current?.stopAsync().catch(() => {});
+      videoRef.current?.unloadAsync().catch(() => {});
+    }
+  }, [isScreenFocused]);
+
+  const canPlayLive = isScreenFocused && appActive;
   const currentLine = currentGroup?.lines[lineIndex] || currentGroup?.lines[0] || null;
   const initDoneRef = useRef(false);
   const channelListRef = useRef<FlatList<LiveChannelGroup>>(null);
 
-  const loadSourceChannels = useCallback(async (src: LiveSourceItem) => {
+  const loadSourceChannels = useCallback(async (src: LiveSourceItem): Promise<boolean> => {
     setCurrentSource(src);
     setLoadingChannels(true);
     setErrorText('');
@@ -177,19 +208,23 @@ export default function LiveScreen() {
         setCurrentGroup(grouped[0]);
         setLineIndex(0);
         setIsVideoLoading(true);
+        return true;
       } else {
         setCurrentGroup(null);
         setErrorText('该直播源没有解析到频道');
+        return false;
       }
     } catch (e: any) {
       setErrorText(String(e?.message || e));
       setChannels([]);
+      return false;
     } finally {
       setLoadingChannels(false);
     }
   }, []);
 
   // Initialize live sources: IceTV server sources (if logged in) + Local M3U
+  // Auto-fallback to next available source if first source fails or returns 0 channels
   useEffect(() => {
     if (initDoneRef.current) return;
     initDoneRef.current = true;
@@ -213,13 +248,14 @@ export default function LiveScreen() {
       }
       list.push({
         key: 'local-m3u',
-        name: '本地 M3U 直播源',
+        name: '国内镜像 M3U 直播源',
         origin: 'm3u',
         url: savedLiveUrl,
       });
       setSources(list);
-      if (list.length > 0) {
-        await loadSourceChannels(list[0]);
+      for (const src of list) {
+        const ok = await loadSourceChannels(src);
+        if (ok) break;
       }
     })();
   }, [auth.loggedIn, savedLiveUrl, loadSourceChannels]);
@@ -326,6 +362,73 @@ export default function LiveScreen() {
   );
   useTVEventHandler(handleTVEvent);
 
+  // Sync live state to phone companion web UI
+  useEffect(() => {
+    iceRemoteService.updateLiveState({
+      active: true,
+      sourceKey: currentSource?.key || '',
+      sourceName: currentSource?.name || '',
+      sources: sources.map((s) => ({ key: s.key, name: s.name })),
+      currentGroupKey: currentGroup?.groupKey || '',
+      currentChannelName: currentGroup?.name || '',
+      lineIndex,
+      lineCount: currentGroup?.lines.length || 0,
+      fullscreen,
+      loading: loadingChannels,
+      errorText,
+      channels: filteredChannels.map((c) => ({
+        groupKey: c.groupKey,
+        name: c.name,
+        lineCount: c.lines.length,
+      })),
+    });
+  }, [
+    currentSource,
+    sources,
+    currentGroup,
+    lineIndex,
+    fullscreen,
+    loadingChannels,
+    errorText,
+    filteredChannels,
+  ]);
+
+  // Listen to phone companion live actions
+  useEffect(() => {
+    return iceRemoteService.subscribe((action) => {
+      if (action.type !== 'live') return;
+      switch (action.cmd) {
+        case 'selectChannel': {
+          const target = channels.find((c) => c.groupKey === String(action.value || ''));
+          if (target) selectChannel(target);
+          break;
+        }
+        case 'selectLine': {
+          const idx = Number(action.value);
+          if (!Number.isNaN(idx) && currentGroup && idx >= 0 && idx < currentGroup.lines.length) {
+            setLineIndex(idx);
+            setPlaybackFailed(false);
+            setIsVideoLoading(true);
+          }
+          break;
+        }
+        case 'selectSource': {
+          const src = sources.find((s) => s.key === String(action.value || ''));
+          if (src) loadSourceChannels(src);
+          break;
+        }
+        case 'fullscreen':
+          setFullscreen((f) => !f);
+          break;
+        case 'retry':
+          setPlaybackFailed(false);
+          setIsVideoLoading(true);
+          setRetryTick((t) => t + 1);
+          break;
+      }
+    });
+  }, [channels, currentGroup, sources, selectChannel, loadSourceChannels]);
+
   const toggleFavChannel = (gk: string) => {
     setFavoriteKeys((prev) => ({ ...prev, [gk]: !prev[gk] }));
   };
@@ -371,13 +474,14 @@ export default function LiveScreen() {
 
   const playerView = (
     <View style={fullscreen ? styles.fullscreenBox : styles.videoBox}>
-      {currentLine ? (
+      {currentLine && canPlayLive ? (
         <Video
+          ref={videoRef}
           key={`${currentLine.url}-${retryTick}`}
           source={{ uri: currentLine.url, headers: { 'User-Agent': CHROME_UA } }}
           style={StyleSheet.absoluteFill}
           resizeMode={ResizeMode.CONTAIN}
-          shouldPlay
+          shouldPlay={canPlayLive}
           onLoadStart={() => {
             setIsVideoLoading(true);
             setPlaybackFailed(false);
@@ -603,31 +707,36 @@ export default function LiveScreen() {
               {/* Tab 1: 频道 */}
               {activeTab === 'channels' && (
                 <View style={styles.tabContent}>
-                  {/* Inline channel search */}
-                  <View style={styles.searchWrap}>
-                    <View
-                      style={[
-                        styles.searchBox,
-                        focusedKey === 'chSearch' && styles.focusBrand,
-                      ]}
-                    >
-                      <Search size={15} color={ICE_COLORS.gray[400]} />
-                      <TextInput
-                        style={styles.searchInput}
-                        value={searchQuery}
-                        onChangeText={setSearchQuery}
-                        placeholder="搜索频道"
-                        placeholderTextColor={ICE_COLORS.gray[500]}
-                        onFocus={() => setFocusedKey('chSearch')}
-                        onBlur={() => setFocusedKey(null)}
-                      />
-                      {!!searchQuery && (
-                        <Pressable onPress={() => setSearchQuery('')}>
+                  {/* Optional channel search (collapsed by default on TV so D-pad goes straight into channels without opening IME) */}
+                  {showSearch && (
+                    <View style={styles.searchWrap}>
+                      <View
+                        style={[
+                          styles.searchBox,
+                          focusedKey === 'chSearch' && styles.focusBrand,
+                        ]}
+                      >
+                        <Search size={15} color={ICE_COLORS.gray[400]} />
+                        <TextInput
+                          style={styles.searchInput}
+                          value={searchQuery}
+                          onChangeText={setSearchQuery}
+                          placeholder="搜索频道"
+                          placeholderTextColor={ICE_COLORS.gray[500]}
+                          onFocus={() => setFocusedKey('chSearch')}
+                          onBlur={() => setFocusedKey(null)}
+                        />
+                        <Pressable
+                          onPress={() => {
+                            setSearchQuery('');
+                            setShowSearch(false);
+                          }}
+                        >
                           <X size={15} color={ICE_COLORS.gray[400]} />
                         </Pressable>
-                      )}
+                      </View>
                     </View>
-                  </View>
+                  )}
 
                   {/* Flat scrollable channel list (all channels, no categories, D-pad safe to very end) */}
                   <FlatList

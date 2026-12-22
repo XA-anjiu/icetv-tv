@@ -21,22 +21,79 @@ export function parseM3u(text: string): LiveChannel[] {
   return channels;
 }
 
-export async function fetchM3uChannels(url: string): Promise<LiveChannel[]> {
-  const cleanUrl = url.trim();
-  if (!cleanUrl) return [];
-  const r = await fetchWithTimeout(
-    cleanUrl,
-    {
-      headers: {
-        'User-Agent': CHROME_UA,
-        Accept: '*/*',
-      },
-    },
-    20000,
-  );
-  if (!r.ok) {
-    throw new Error(`获取 M3U 失败 HTTP ${r.status}`);
+const GH_MIRRORS = [
+  'https://edgeone.gh-proxy.com/',
+  'https://gh-proxy.com/',
+  'https://hk.gh-proxy.com/',
+];
+
+const FALLBACK_CN_M3U_URLS = [
+  'https://edgeone.gh-proxy.com/https://raw.githubusercontent.com/iptv-org/iptv/master/streams/cn.m3u',
+  'https://gh-proxy.com/https://raw.githubusercontent.com/iptv-org/iptv/master/streams/cn.m3u',
+  'https://cdn.jsdelivr.net/gh/iptv-org/iptv@master/streams/cn.m3u',
+  'https://hk.gh-proxy.com/https://raw.githubusercontent.com/iptv-org/iptv/master/streams/cn.m3u',
+];
+
+function buildCandidateUrls(rawUrl: string): string[] {
+  const clean = rawUrl.trim();
+  if (!clean) return [...FALLBACK_CN_M3U_URLS];
+
+  const out: string[] = [];
+  const push = (u: string) => {
+    if (u && !out.includes(u)) out.push(u);
+  };
+
+  if (clean.includes('iptv-org.github.io/iptv/countries/cn.m3u')) {
+    FALLBACK_CN_M3U_URLS.forEach(push);
+    push(clean);
+    return out;
   }
-  const text = await r.text();
-  return parseM3u(text);
+
+  if (
+    clean.startsWith('https://raw.githubusercontent.com/') ||
+    clean.startsWith('https://github.com/')
+  ) {
+    for (const prefix of GH_MIRRORS) {
+      push(`${prefix}${clean}`);
+    }
+    push(clean);
+    return out;
+  }
+
+  push(clean);
+  return out;
+}
+
+export async function fetchM3uChannels(url: string): Promise<LiveChannel[]> {
+  const candidates = buildCandidateUrls(url);
+  let lastErr: any = null;
+
+  for (const candidate of candidates) {
+    try {
+      const r = await fetchWithTimeout(
+        candidate,
+        {
+          headers: {
+            'User-Agent': CHROME_UA,
+            Accept: '*/*',
+          },
+        },
+        12000,
+      );
+      if (!r.ok) {
+        lastErr = new Error(`HTTP ${r.status}`);
+        continue;
+      }
+      const text = await r.text();
+      const parsed = parseM3u(text);
+      if (parsed.length > 0) {
+        return parsed;
+      }
+      lastErr = new Error('未解析到频道');
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+
+  throw new Error(`获取直播源失败（${String(lastErr?.message || lastErr || '网络异常')}）`);
 }

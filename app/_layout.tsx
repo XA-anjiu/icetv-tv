@@ -1,15 +1,21 @@
 import React, { useEffect, useState } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import { DarkTheme, ThemeProvider } from '@react-navigation/native';
-import { Stack, useRouter } from 'expo-router';
+import { Stack, usePathname, useRouter } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import Toast from 'react-native-toast-message';
+import Toast, { ToastConfig } from 'react-native-toast-message';
 import { IceUpdateModal } from '@/components/ice/IceUpdateModal';
 import { ICE_COLORS } from '@/constants/IceTheme';
 import { iceRemoteService } from '@/services/iceRemote';
-import { checkLatestRelease, ReleaseInfo, shouldAutoCheckUpdate } from '@/services/iceUpdate';
+import {
+  checkLatestRelease,
+  CURRENT_APP_VERSION,
+  downloadAndInstallApk,
+  ReleaseInfo,
+  shouldAutoCheckUpdate,
+} from '@/services/iceUpdate';
 import { useIceStore } from '@/stores/iceStore';
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
@@ -26,12 +32,40 @@ const IceDarkTheme = {
   },
 };
 
+// Non-focusable TV-safe toast renderer (default BaseToast uses TouchableOpacity at top-center
+// which steals Android TV D-pad focus over the middle top-nav tabs even when hidden!)
+const renderTvToast = (accent: string) => ({ text1, text2 }: { text1?: string; text2?: string }) => (
+  <View pointerEvents="none" accessible={false} style={[styles.toastBox, { borderLeftColor: accent }]}>
+    {!!text1 && <Text style={styles.toastTitle}>{text1}</Text>}
+    {!!text2 && <Text style={styles.toastSub}>{text2}</Text>}
+  </View>
+);
+
+const TV_TOAST_CONFIG: ToastConfig = {
+  info: renderTvToast(ICE_COLORS.brand[400]),
+  success: renderTvToast(ICE_COLORS.emerald400),
+  error: renderTvToast(ICE_COLORS.rose400),
+};
+
 export default function RootLayout() {
   const router = useRouter();
+  const pathname = usePathname();
   const hydrated = useIceStore((s) => s.hydrated);
   const hydrate = useIceStore((s) => s.hydrate);
   const [updateRelease, setUpdateRelease] = useState<ReleaseInfo | null>(null);
   const [updateVisible, setUpdateVisible] = useState(false);
+  const latestReleaseRef = React.useRef<ReleaseInfo | null>(null);
+
+  useEffect(() => {
+    const p = pathname || '/';
+    if (p.startsWith('/live')) iceRemoteService.setPage('live');
+    else if (p.startsWith('/play')) iceRemoteService.setPage('play');
+    else if (p.startsWith('/search')) iceRemoteService.setPage('search');
+    else if (p.startsWith('/channel')) iceRemoteService.setPage('channel');
+    else if (p.startsWith('/me')) iceRemoteService.setPage('me');
+    else if (p.startsWith('/settings')) iceRemoteService.setPage('settings');
+    else iceRemoteService.setPage('home');
+  }, [pathname]);
 
   useEffect(() => {
     hydrate().finally(() => {
@@ -46,6 +80,15 @@ export default function RootLayout() {
       try {
         if (!(await shouldAutoCheckUpdate())) return;
         const info = await checkLatestRelease();
+        latestReleaseRef.current = info;
+        iceRemoteService.updateOtaState({
+          currentVersion: CURRENT_APP_VERSION,
+          hasUpdate: info.hasUpdate,
+          latestVersion: info.version,
+          notes: info.notes,
+          message: info.hasUpdate ? `发现新版本 v${info.version}` : `当前 v${CURRENT_APP_VERSION} 已是最新版本`,
+          error: '',
+        });
         if (info.hasUpdate) {
           setUpdateRelease(info);
           setUpdateVisible(true);
@@ -57,14 +100,98 @@ export default function RootLayout() {
     return () => clearTimeout(timer);
   }, [hydrated]);
 
-  // Listen to global phone remote nav/search commands
+  // Listen to global phone remote nav/search/update commands
   useEffect(() => {
     iceRemoteService.ensureStarted().catch(() => {});
     return iceRemoteService.subscribe((action) => {
       if (action.type === 'search' && action.query) {
         router.push({ pathname: '/search', params: { q: action.query } } as any);
       } else if (action.type === 'nav') {
-        router.replace(action.route as any);
+        if (action.route === 'back') {
+          if (router.canGoBack()) router.back();
+        } else if (action.route === '/channel' && action.channelType) {
+          router.replace({ pathname: '/channel', params: { type: action.channelType } } as any);
+        } else {
+          router.replace(action.route as any);
+        }
+      } else if (action.type === 'update') {
+        if (action.cmd === 'check') {
+          iceRemoteService.updateOtaState({
+            checking: true,
+            error: '',
+            message: '正在检查新版本…',
+          });
+          checkLatestRelease()
+            .then((info) => {
+              latestReleaseRef.current = info;
+              iceRemoteService.updateOtaState({
+                checking: false,
+                hasUpdate: info.hasUpdate,
+                latestVersion: info.version,
+                notes: info.notes,
+                message: info.hasUpdate
+                  ? `发现新版本 v${info.version}`
+                  : `当前 v${CURRENT_APP_VERSION} 已是最新版本`,
+                error: '',
+              });
+              if (info.hasUpdate) {
+                setUpdateRelease(info);
+                setUpdateVisible(true);
+              }
+            })
+            .catch((e: any) => {
+              iceRemoteService.updateOtaState({
+                checking: false,
+                error: String(e?.message || e),
+              });
+            });
+        } else if (action.cmd === 'install') {
+          const runInstall = async () => {
+            try {
+              let info = latestReleaseRef.current;
+              if (!info || !info.hasUpdate || !info.downloadUrls.length) {
+                iceRemoteService.updateOtaState({ checking: true, error: '' });
+                info = await checkLatestRelease();
+                latestReleaseRef.current = info;
+                iceRemoteService.updateOtaState({
+                  checking: false,
+                  hasUpdate: info.hasUpdate,
+                  latestVersion: info.version,
+                  notes: info.notes,
+                });
+              }
+              if (!info.hasUpdate || !info.downloadUrls.length) {
+                iceRemoteService.updateOtaState({
+                  message: `当前 v${CURRENT_APP_VERSION} 已是最新版本`,
+                });
+                return;
+              }
+              setUpdateRelease(info);
+              setUpdateVisible(true);
+              iceRemoteService.updateOtaState({
+                downloading: true,
+                progress: 0,
+                error: '',
+                message: `正在下载 v${info.version}…`,
+              });
+              await downloadAndInstallApk(info.downloadUrls, (pct) => {
+                iceRemoteService.updateOtaState({ progress: pct });
+              });
+              iceRemoteService.updateOtaState({
+                downloading: false,
+                progress: 100,
+                message: '下载完成，请在电视上确认安装',
+              });
+            } catch (e: any) {
+              iceRemoteService.updateOtaState({
+                checking: false,
+                downloading: false,
+                error: String(e?.message || e),
+              });
+            }
+          };
+          runInstall();
+        }
       }
     });
   }, [router]);
@@ -101,7 +228,7 @@ export default function RootLayout() {
           release={updateRelease}
           onClose={() => setUpdateVisible(false)}
         />
-        <Toast />
+        <Toast config={TV_TOAST_CONFIG} position="bottom" bottomOffset={36} />
       </ThemeProvider>
     </SafeAreaProvider>
   );
@@ -111,5 +238,25 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: ICE_COLORS.gray[950],
+  },
+  toastBox: {
+    maxWidth: 420,
+    paddingHorizontal: 18,
+    paddingVertical: 11,
+    borderRadius: 12,
+    backgroundColor: 'rgba(24, 26, 31, 0.94)',
+    borderWidth: 1,
+    borderColor: ICE_COLORS.borderMedium,
+    borderLeftWidth: 4,
+  },
+  toastTitle: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: ICE_COLORS.white,
+  },
+  toastSub: {
+    marginTop: 2,
+    fontSize: 12,
+    color: ICE_COLORS.gray[300],
   },
 });

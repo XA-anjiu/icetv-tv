@@ -10,6 +10,7 @@ import {
   useTVEventHandler,
   View,
 } from 'react-native';
+import { useIsFocused } from '@react-navigation/native';
 import { TVPressable as Pressable } from '@/components/ice/TVPressable';
 import { useRouter } from 'expo-router';
 import { AVPlaybackStatus, ResizeMode, Video } from 'expo-av';
@@ -85,6 +86,10 @@ export default function PlayScreen() {
   useKeepAwake();
   const router = useRouter();
   const videoRef = useRef<Video>(null);
+  const isScreenFocused = useIsFocused();
+  const [appActive, setAppActive] = useState(AppState.currentState === 'active');
+  const canPlayRef = useRef(true);
+  canPlayRef.current = isScreenFocused && appActive;
 
   const activeVariant = useIceStore((s) => s.activeVariant);
   const activeGroup = useIceStore((s) => s.activeGroup);
@@ -284,16 +289,29 @@ export default function PlayScreen() {
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {
-      if (state !== 'active') {
+      const active = state === 'active';
+      setAppActive(active);
+      if (!active) {
         videoRef.current?.pauseAsync().catch(() => {});
+        setIsPlaying(false);
         persistProgress(posRef.current / 1000, durRef.current / 1000);
       }
     });
     return () => {
       sub.remove();
+      videoRef.current?.stopAsync().catch(() => {});
+      videoRef.current?.unloadAsync().catch(() => {});
       persistProgress(posRef.current / 1000, durRef.current / 1000);
     };
   }, [persistProgress]);
+
+  useEffect(() => {
+    if (!isScreenFocused) {
+      videoRef.current?.pauseAsync().catch(() => {});
+      setIsPlaying(false);
+      persistProgress(posRef.current / 1000, durRef.current / 1000);
+    }
+  }, [isScreenFocused, persistProgress]);
 
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -366,33 +384,6 @@ export default function PlayScreen() {
   );
   useTVEventHandler(handleTVEvent);
 
-  // Listen to phone Wi-Fi remote player controls
-  useEffect(() => {
-    return iceRemoteService.subscribe((action) => {
-      if (action.type !== 'player') return;
-      switch (action.cmd) {
-        case 'togglePlay':
-          togglePlayPause();
-          break;
-        case 'seekBack':
-          seekBy(-SEEK_STEP_MS);
-          break;
-        case 'seekForward':
-          seekBy(SEEK_STEP_MS);
-          break;
-        case 'prevEp':
-          setEpIndex((i) => Math.max(0, i - 1));
-          break;
-        case 'nextEp':
-          setEpIndex((i) => Math.min(Math.max(0, eps.length - 1), i + 1));
-          break;
-        case 'fullscreen':
-          setFullscreen((f) => !f);
-          break;
-      }
-    });
-  }, [togglePlayPause, seekBy, eps.length]);
-
   const handleLoad = async () => {
     setIsBuffering(false);
     setErrorMsg('');
@@ -413,8 +404,13 @@ export default function PlayScreen() {
       }
     }
     try {
-      await videoRef.current?.playAsync();
-      setIsPlaying(true);
+      if (canPlayRef.current) {
+        await videoRef.current?.playAsync();
+        setIsPlaying(true);
+      } else {
+        await videoRef.current?.pauseAsync();
+        setIsPlaying(false);
+      }
     } catch {
       // ignore
     }
@@ -423,7 +419,9 @@ export default function PlayScreen() {
   const handleStatusUpdate = (status: AVPlaybackStatus) => {
     if (!status.isLoaded) return;
     setIsPlaying(status.isPlaying);
-    setIsBuffering(status.isBuffering);
+    // ExoPlayer keeps status.isBuffering=true while pre-fetching HLS segments even during smooth playback!
+    // Only show buffering overlay when playback is actually stalled (!isPlaying).
+    setIsBuffering(!status.isPlaying && Boolean(status.isBuffering));
     posRef.current = status.positionMillis || 0;
     durRef.current = status.durationMillis || 0;
     setPositionMs(posRef.current);
@@ -462,6 +460,98 @@ export default function PlayScreen() {
     });
   };
 
+  // Listen to phone Wi-Fi remote player controls
+  useEffect(() => {
+    return iceRemoteService.subscribe((action) => {
+      if (action.type !== 'player') return;
+      switch (action.cmd) {
+        case 'togglePlay':
+          togglePlayPause();
+          break;
+        case 'seekBack':
+          seekBy(-SEEK_STEP_MS);
+          break;
+        case 'seekForward':
+          seekBy(SEEK_STEP_MS);
+          break;
+        case 'seekTo': {
+          const targetMs = Math.max(0, Math.min(durRef.current || 0, Number(action.value || 0) * 1000));
+          videoRef.current?.setPositionAsync(targetMs).catch(() => {});
+          posRef.current = targetMs;
+          setPositionMs(targetMs);
+          break;
+        }
+        case 'prevEp':
+          setEpIndex((i) => Math.max(0, i - 1));
+          break;
+        case 'nextEp':
+          setEpIndex((i) => Math.min(Math.max(0, eps.length - 1), i + 1));
+          break;
+        case 'selectEp': {
+          const idx = Number(action.value);
+          if (!Number.isNaN(idx) && idx >= 0 && idx < eps.length) {
+            setEpIndex(idx);
+          }
+          break;
+        }
+        case 'selectSource': {
+          const idx = Number(action.value);
+          if (!Number.isNaN(idx) && idx >= 0 && idx < availableSources.length) {
+            switchSource(availableSources[idx]);
+          }
+          break;
+        }
+        case 'setRate': {
+          const targetRate = Number(action.value);
+          const ri = SPEEDS.findIndex((s) => Math.abs(s - targetRate) < 0.05);
+          if (ri >= 0) setRateIndex(ri);
+          break;
+        }
+        case 'toggleFav':
+          handleToggleFav();
+          break;
+        case 'fullscreen':
+          setFullscreen((f) => !f);
+          break;
+      }
+    });
+  });
+
+  // Sync player state to phone companion web UI
+  useEffect(() => {
+    iceRemoteService.updatePlayerState({
+      active: true,
+      title: displayTitle,
+      sourceName: variant?.source_name || '',
+      epIndex,
+      epCount: eps.length,
+      isPlaying,
+      positionSec: Math.floor(positionMs / 1000),
+      durationSec: Math.floor(durationMs / 1000),
+      rate,
+      fullscreen,
+      isFav,
+      sources: availableSources.map((s, idx) => ({
+        index: idx,
+        name: s.source_name || s.source,
+        epCount: s.episodes?.length || 0,
+        active: !!variant && s.source === variant.source && s.id === variant.id,
+      })),
+    });
+  }, [
+    displayTitle,
+    variant,
+    epIndex,
+    eps.length,
+    isPlaying,
+    positionMs,
+    durationMs,
+    rate,
+    fullscreen,
+    isFav,
+    availableSources,
+  ]);
+
   const progressPct = durationMs > 0 ? Math.min(100, (positionMs / durationMs) * 100) : 0;
   const tags = useMemo(
     () =>
@@ -487,7 +577,7 @@ export default function PlayScreen() {
             source={{ uri: currentUrl, headers: { 'User-Agent': CHROME_UA } }}
             style={StyleSheet.absoluteFill}
             resizeMode={ResizeMode.CONTAIN}
-            shouldPlay
+            shouldPlay={isScreenFocused && appActive}
             rate={rate}
             onLoad={handleLoad}
             onPlaybackStatusUpdate={handleStatusUpdate}

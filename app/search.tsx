@@ -21,6 +21,7 @@ import {
 import { ICE_COLORS } from '@/constants/IceTheme';
 import { IcePosterCard } from '@/components/ice/IcePosterCard';
 import { IceRemoteModal } from '@/components/ice/IceRemoteModal';
+import { iceRemoteService } from '@/services/iceRemote';
 import { IceSkeletonGrid } from '@/components/ice/IceSkeletonGrid';
 import { IceTopNav } from '@/components/ice/IceTopNav';
 import { SearchProgressPayload, searchAllSources } from '@/services/localSources';
@@ -97,11 +98,37 @@ export default function SearchScreen() {
     }
   }, [initialQ, runSearch]);
 
-  const openGroup = (g: VideoGroup) => {
-    if (!g.variants.length) return;
-    setActiveMedia(g.variants[0], g, 0);
-    router.push('/play' as any);
-  };
+  const openGroup = useCallback(
+    (g: VideoGroup) => {
+      if (!g.variants.length) return;
+      setActiveMedia(g.variants[0], g, 0);
+      router.push('/play' as any);
+    },
+    [setActiveMedia, router],
+  );
+
+  // Sync search results to phone companion web UI
+  useEffect(() => {
+    iceRemoteService.updateSearchState({
+      query,
+      loading,
+      results: (result?.groups || []).slice(0, 30).map((g, idx) => ({
+        index: idx,
+        title: g.title,
+        year: g.year || '',
+        sourceCount: g.variants.length,
+      })),
+    });
+  }, [query, loading, result]);
+
+  // Allow phone companion to click a search result and play directly on TV
+  useEffect(() => {
+    return iceRemoteService.subscribe((action) => {
+      if (action.type !== 'searchPlay') return;
+      const g = result?.groups?.[action.index];
+      if (g) openGroup(g);
+    });
+  }, [result, openGroup]);
 
   const appendChar = (ch: string) => setDraft((prev) => prev + ch);
   const backspace = () => setDraft((prev) => prev.slice(0, -1));
