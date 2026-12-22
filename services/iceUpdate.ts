@@ -33,8 +33,9 @@ export function compareVersions(a: string, b: string): number {
 function buildMirrorUrls(directUrl: string): string[] {
   if (!directUrl) return [];
   return [
-    `https://ghfast.top/${directUrl}`,
+    `https://edgeone.gh-proxy.com/${directUrl}`,
     `https://gh-proxy.com/${directUrl}`,
+    `https://hk.gh-proxy.com/${directUrl}`,
     directUrl,
   ];
 }
@@ -62,60 +63,66 @@ export async function markUpdateChecked(): Promise<void> {
 export async function checkLatestRelease(): Promise<ReleaseInfo> {
   await markUpdateChecked();
 
-  // 1. Try official GitHub Releases API first
-  try {
-    const r = await fetchWithTimeout(
-      `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`,
-      {
-        headers: {
-          Accept: 'application/vnd.github+json',
-          'User-Agent': 'IceTV-AndroidTV',
-        },
-      },
-      10000,
-    );
-    if (r.ok) {
-      const data = await r.json();
-      const rawTag = String(data?.tag_name || '').replace(/^v/i, '').trim();
-      if (rawTag) {
-        const assets: Array<{ name?: string; browser_download_url?: string }> = Array.isArray(
-          data?.assets,
-        )
-          ? data.assets
-          : [];
-        const apkAsset = assets.find((a) => (a.name || '').toLowerCase().endsWith('.apk'));
-        const directUrl =
-          apkAsset?.browser_download_url ||
-          `https://github.com/${GITHUB_REPO}/releases/download/v${rawTag}/IceTV-tv.apk`;
+  // 1. Try China-accessible mirrors reading package.json first (fast & no GitHub API rate limit!)
+  const versionSources = [
+    `https://edgeone.gh-proxy.com/https://raw.githubusercontent.com/${GITHUB_REPO}/main/package.json?t=${Date.now()}`,
+    `https://gh-proxy.com/https://raw.githubusercontent.com/${GITHUB_REPO}/main/package.json?t=${Date.now()}`,
+    `https://cdn.jsdelivr.net/gh/${GITHUB_REPO}@main/package.json`,
+  ];
+
+  for (const url of versionSources) {
+    try {
+      const r = await fetchWithTimeout(url, { headers: { Accept: 'application/json' } }, 8000);
+      if (!r.ok) continue;
+      const remotePkg = await r.json();
+      const remoteVersion = String(remotePkg?.version || '').replace(/^v/i, '').trim();
+      if (remoteVersion) {
+        const directUrl = `https://github.com/${GITHUB_REPO}/releases/download/v${remoteVersion}/IceTV-tv.apk`;
         return {
-          version: rawTag,
-          notes: String(data?.body || '').trim(),
+          version: remoteVersion,
+          notes: `发现新版本 v${remoteVersion}，点击立即下载并覆盖安装。`,
           downloadUrls: buildMirrorUrls(directUrl),
-          hasUpdate: compareVersions(rawTag, CURRENT_APP_VERSION) > 0,
+          hasUpdate: compareVersions(remoteVersion, CURRENT_APP_VERSION) > 0,
         };
       }
+    } catch {
+      // try next mirror
     }
-  } catch {
-    // Fall through to China mirror package.json check
   }
 
-  // 2. Fallback via China mirror reading package.json on main branch
-  const mirrorRawUrl = `https://ghfast.top/https://raw.githubusercontent.com/${GITHUB_REPO}/main/package.json?t=${Date.now()}`;
-  const r2 = await fetchWithTimeout(mirrorRawUrl, {}, 12000);
-  if (!r2.ok) {
-    throw new Error(`无法获取最新版本信息 (HTTP ${r2.status})`);
+  // 2. Fallback to official GitHub Releases API
+  const rApi = await fetchWithTimeout(
+    `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`,
+    {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'IceTV-AndroidTV',
+      },
+    },
+    10000,
+  );
+  if (!rApi.ok) {
+    throw new Error(`无法获取最新版本信息 (HTTP ${rApi.status})`);
   }
-  const remotePkg = await r2.json();
-  const remoteVersion = String(remotePkg?.version || '').replace(/^v/i, '').trim();
-  if (!remoteVersion) {
+  const data = await rApi.json();
+  const rawTag = String(data?.tag_name || '').replace(/^v/i, '').trim();
+  if (!rawTag) {
     throw new Error('未解析到有效版本号');
   }
-  const directUrl = `https://github.com/${GITHUB_REPO}/releases/download/v${remoteVersion}/IceTV-tv.apk`;
+  const assets: Array<{ name?: string; browser_download_url?: string }> = Array.isArray(
+    data?.assets,
+  )
+    ? data.assets
+    : [];
+  const apkAsset = assets.find((a) => (a.name || '').toLowerCase().endsWith('.apk'));
+  const directUrl =
+    apkAsset?.browser_download_url ||
+    `https://github.com/${GITHUB_REPO}/releases/download/v${rawTag}/IceTV-tv.apk`;
   return {
-    version: remoteVersion,
-    notes: '发现新版本，点击立即更新自动下载安装。',
+    version: rawTag,
+    notes: String(data?.body || '').trim(),
     downloadUrls: buildMirrorUrls(directUrl),
-    hasUpdate: compareVersions(remoteVersion, CURRENT_APP_VERSION) > 0,
+    hasUpdate: compareVersions(rawTag, CURRENT_APP_VERSION) > 0,
   };
 }
 
