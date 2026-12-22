@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import {
   Image,
   LayoutChangeEvent,
-  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -135,13 +134,8 @@ export function IceTopNav({ activeKey, transparent = false }: IceTopNavProps) {
           <Text style={styles.brandText}>IceTV</Text>
         </Pressable>
 
-        {/* Nav items */}
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.navRow}
-          style={styles.navScroll}
-        >
+        {/* Nav items (all 10 fit cleanly on TV without clipping ScrollView) */}
+        <View style={styles.navRow}>
           {NAV_ITEMS.map((item) => {
             const active = item.key === activeKey;
             const focused = focusedKey === item.key;
@@ -170,17 +164,16 @@ export function IceTopNav({ activeKey, transparent = false }: IceTopNavProps) {
             );
           })}
           <Animated.View pointerEvents="none" style={[styles.indicator, indicatorStyle]} />
-        </ScrollView>
+        </View>
 
-        {/* Search pill button */}
+        {/* Compact Search icon button */}
         <Pressable
           onPress={() => router.push('/search' as any)}
           onFocus={() => setFocusedKey('search')}
           onBlur={() => setFocusedKey(null)}
-          style={[styles.searchBtn, focusedKey === 'search' && styles.searchBtnFocused]}
+          style={[styles.remoteBtn, focusedKey === 'search' && styles.focusRing]}
         >
-          <Search size={16} color={focusedKey === 'search' ? ICE_COLORS.white : ICE_COLORS.gray[400]} />
-          <Text style={styles.searchPlaceholder}>搜索影片</Text>
+          <Search size={16} color={focusedKey === 'search' ? ICE_COLORS.white : ICE_COLORS.gray[300]} />
         </Pressable>
 
         {/* Phone Remote QR button */}
@@ -233,8 +226,8 @@ const styles = StyleSheet.create({
   inner: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 28,
-    gap: 16,
+    paddingHorizontal: 20,
+    gap: 10,
   },
   brandBtn: {
     flexDirection: 'row',
@@ -258,20 +251,18 @@ const styles = StyleSheet.create({
     color: ICE_COLORS.white,
     letterSpacing: -0.3,
   },
-  navScroll: {
-    flex: 1,
-  },
   navRow: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 2,
     position: 'relative',
     paddingBottom: 6,
     paddingTop: 2,
   },
   navItem: {
     borderRadius: 999,
-    paddingHorizontal: 11,
+    paddingHorizontal: 9,
     paddingVertical: 6,
     borderWidth: 1.5,
     borderColor: 'transparent',
@@ -281,7 +272,7 @@ const styles = StyleSheet.create({
     borderColor: ICE_COLORS.brand[400],
   },
   navText: {
-    fontSize: 15,
+    fontSize: 14,
   },
   navTextIdle: {
     color: ICE_COLORS.gray[400],

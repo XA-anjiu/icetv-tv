@@ -13,3 +13,4 @@ ios/
 *.log
 .DS_Store
 Thumbs.db
+services/localCredentials.ts

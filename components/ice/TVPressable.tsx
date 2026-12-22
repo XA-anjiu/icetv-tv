@@ -1,27 +1,52 @@
-import React from 'react';
-import { Pressable, PressableProps, StyleProp, ViewStyle } from 'react-native';
+import React, { useState } from 'react';
+import {
+  StyleProp,
+  TouchableOpacity,
+  TouchableOpacityProps,
+  ViewStyle,
+} from 'react-native';
 
-export interface TVPressableProps extends Omit<PressableProps, 'style'> {
-  style?: StyleProp<ViewStyle> | ((state: { pressed: boolean; focused: boolean }) => StyleProp<ViewStyle>);
+export interface TVPressableProps extends Omit<TouchableOpacityProps, 'style'> {
+  style?:
+    | StyleProp<ViewStyle>
+    | ((state: { pressed: boolean; focused: boolean }) => StyleProp<ViewStyle>);
+  hasTVPreferredFocus?: boolean;
+  focusable?: boolean;
 }
 
 /**
- * Drop-in Pressable wrapper that ALWAYS passes a function `style` to RN Pressable.
- * In react-native-tvos@0.74, Pressable only tracks internal `focused` state
- * (required to dispatch `onPress` on TV OK/Select/DPAD_CENTER) when `style` or `children` is a function!
+ * TV-safe button wrapper backed by TouchableOpacity (which uses react-native-tvos's
+ * class-based TVTouchable handler and never drops OK/DPAD_CENTER events on re-render).
  */
-export function TVPressable({ style, ...rest }: TVPressableProps) {
+export function TVPressable({
+  style,
+  onFocus,
+  onBlur,
+  disabled,
+  focusable,
+  activeOpacity = 0.8,
+  ...rest
+}: TVPressableProps) {
+  const [focused, setFocused] = useState(false);
+
+  const resolvedStyle =
+    typeof style === 'function' ? style({ pressed: false, focused }) : style;
+
   return (
-    <Pressable
+    <TouchableOpacity
       {...rest}
-      focusable={rest.disabled ? false : rest.focusable ?? true}
-      style={(state) => {
-        const s = state as { pressed: boolean; focused?: boolean };
-        const resolved =
-          typeof style === 'function'
-            ? style({ pressed: s.pressed, focused: !!s.focused })
-            : style;
-        return resolved;
+      disabled={disabled}
+      activeOpacity={activeOpacity}
+      accessible={!disabled}
+      focusable={disabled ? false : focusable ?? true}
+      style={resolvedStyle}
+      onFocus={(e) => {
+        setFocused(true);
+        onFocus?.(e);
+      }}
+      onBlur={(e) => {
+        setFocused(false);
+        onBlur?.(e);
       }}
     />
   );

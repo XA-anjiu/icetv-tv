@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { icetvClient } from '@/services/icetv';
 import { defaultAuthState, iceStorage } from '@/services/iceStorage';
+import { DEFAULT_TV_CREDENTIALS } from '@/services/localCredentials';
 import {
   AuthState,
   FavoriteItem,
@@ -8,7 +9,7 @@ import {
   SearchResult,
   VideoGroup,
 } from '@/services/iceTypes';
-import { DEFAULT_LIVE_M3U_URL } from '@/services/sources';
+import { DEFAULT_ICETV_BASE_URL, DEFAULT_LIVE_M3U_URL } from '@/services/sources';
 
 interface IceStoreState {
   hydrated: boolean;
@@ -81,6 +82,23 @@ export const useIceStore = create<IceStoreState>((set, get) => ({
       history,
       liveUrl,
     });
+
+    // Auto-login on TV launch using built-in personal credentials if not yet logged in
+    if (!auth.loggedIn && DEFAULT_TV_CREDENTIALS.username && DEFAULT_TV_CREDENTIALS.password) {
+      icetvClient
+        .login(
+          DEFAULT_TV_CREDENTIALS.username,
+          DEFAULT_TV_CREDENTIALS.password,
+          auth.baseUrl || DEFAULT_ICETV_BASE_URL,
+        )
+        .then((nextAuth) => {
+          set({ auth: nextAuth });
+          return iceStorage.setAuth(nextAuth);
+        })
+        .catch(() => {
+          // silently ignore if offline at boot; user can still use 22 local sources
+        });
+    }
   },
 
   login: async (username, password, baseUrl) => {
