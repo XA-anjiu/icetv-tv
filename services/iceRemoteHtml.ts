@@ -232,10 +232,13 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
     <div class="card">
       <div class="between">
         <span class="section-title">切换播放源</span>
-        <span class="label" id="srcCountLabel">0 个源</span>
+        <div class="row" style="gap:6px;">
+          <span class="label" id="srcCountLabel">0 个源</span>
+          <button id="btnPlaySpeed" class="btn-primary" style="padding:5px 10px;font-size:11px;border-radius:999px;" onclick="sendPlayer('speedTest')">⚡ 测速换源</button>
+        </div>
       </div>
       <div class="list" id="srcList" style="max-height:220px;">
-        <div class="muted">播放影片卡顿时，可在这里一键切换其他源</div>
+        <div class="muted">播放影片卡顿时，可在这里一键测速并切换最快源</div>
       </div>
     </div>
   </div>
@@ -250,8 +253,9 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
         </div>
         <span class="badge" id="liveCountBadge">0 台</span>
       </div>
-      <div class="grid3">
-        <button class="btn-primary" onclick="sendLive('fullscreen')">⛶ 全屏切换</button>
+      <div class="grid2">
+        <button id="btnLiveSpeed" class="btn-primary" onclick="sendLive('speedTest')">⚡ 测速选最快路线</button>
+        <button onclick="sendLive('fullscreen')">⛶ 全屏切换</button>
         <button onclick="sendLive('retry')">↻ 重试播放</button>
         <button onclick="sendNav('/live')">📺 打开直播页</button>
       </div>
@@ -553,16 +557,29 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
         document.getElementById('epGrid').innerHTML = epHtml;
       }
 
+      var btnPs = document.getElementById('btnPlaySpeed');
+      if (btnPs) {
+        btnPs.disabled = !!pl.speedTesting;
+        btnPs.textContent = pl.speedTesting ? '测速中…' : '⚡ 测速换源';
+      }
+
       var srcs = pl.sources || [];
-      var srcSig = srcs.map(function(x){ return x.index + ':' + x.active + ':' + x.epCount; }).join('|');
+      var srcSig = (pl.speedTesting ? '1' : '0') + '|' + srcs.map(function(x){ return x.index + ':' + x.active + ':' + x.epCount + ':' + (x.speedOk === undefined ? '' : (x.speedOk ? x.latencyMs : 'X')); }).join('|');
       if (srcSig !== lastSrcSig) {
         lastSrcSig = srcSig;
         document.getElementById('srcCountLabel').textContent = srcs.length + ' 个源';
         document.getElementById('srcList').innerHTML = srcs.length
           ? srcs.map(function(sr){
+              var spBadge = '';
+              if (sr.speedOk === true && sr.latencyMs) {
+                var col = sr.latencyMs < 600 ? '#34d399' : (sr.latencyMs < 1500 ? '#5fa8d8' : '#fcd34d');
+                spBadge = '<span class="badge" style="color:' + col + ';background:rgba(255,255,255,0.08);">' + sr.latencyMs + 'ms</span>';
+              } else if (sr.speedOk === false) {
+                spBadge = '<span class="badge" style="color:#fb7185;background:rgba(251,113,133,0.14);">不可用</span>';
+              }
               return '<button class="item' + (sr.active ? ' active' : '') + '" onclick="sendPlayer(\\'selectSource\\',' + sr.index + ')">'
                 + '<div class="item-body"><div class="item-title">' + esc(sr.name) + '</div></div>'
-                + '<span class="badge">' + sr.epCount + ' 集</span></button>';
+                + '<div class="row" style="gap:5px;">' + spBadge + '<span class="badge">' + sr.epCount + ' 集</span></div></button>';
             }).join('')
           : '<div class="muted">暂无可切换的其他片源</div>';
       }
@@ -617,10 +634,19 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
       document.getElementById('liveSourcesWrap').innerHTML = (lv.sources || []).map(function(src){
         return '<button class="chip' + (src.key === lv.sourceKey ? ' active' : '') + '" onclick="sendLive(\\'selectSource\\',' + JSON.stringify(src.key).replace(/"/g,'&quot;') + ')">' + esc(src.name) + '</button>';
       }).join('');
+      var btnLs = document.getElementById('btnLiveSpeed');
+      if (btnLs) {
+        btnLs.disabled = !!lv.speedTesting;
+        btnLs.textContent = lv.speedTesting ? '正在测速路线…' : '⚡ 测速选最快路线';
+      }
+      var lSpeedMap = {};
+      (lv.lineSpeeds || []).forEach(function(item){ lSpeedMap[item.index] = item; });
       var lHtml = '';
-      if ((lv.lineCount || 0) > 1) {
+      if ((lv.lineCount || 0) > 0) {
         for (var li = 0; li < lv.lineCount; li++) {
-          lHtml += '<button class="chip' + (li === lv.lineIndex ? ' active' : '') + '" onclick="sendLive(\\'selectLine\\',' + li + ')">线路 ' + (li + 1) + '</button>';
+          var sp = lSpeedMap[li];
+          var spTxt = sp ? (sp.ok ? (' · ' + sp.latencyMs + 'ms') : ' · 不可用') : '';
+          lHtml += '<button class="chip' + (li === lv.lineIndex ? ' active' : '') + '" onclick="sendLive(\\'selectLine\\',' + li + ')">线路 ' + (li + 1) + spTxt + '</button>';
         }
       }
       document.getElementById('liveLinesWrap').innerHTML = lHtml;

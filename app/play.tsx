@@ -31,6 +31,7 @@ import {
   Rewind,
   SkipBack,
   SkipForward,
+  Zap,
 } from 'lucide-react-native';
 import Toast from 'react-native-toast-message';
 import { ICE_COLORS } from '@/constants/IceTheme';
@@ -45,6 +46,7 @@ import {
 } from '@/services/localSources';
 import { recKey, SearchResult } from '@/services/iceTypes';
 import { CHROME_UA } from '@/services/sources';
+import { StreamSpeedResult, testStreamsBatch } from '@/services/speedTest';
 import { useIceStore } from '@/stores/iceStore';
 
 const SPEEDS = [0.75, 1.0, 1.25, 1.5, 2.0];
@@ -124,6 +126,10 @@ export default function PlayScreen() {
   const [errorMsg, setErrorMsg] = useState('');
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const [retryTick, setRetryTick] = useState(0);
+  const [speedMap, setSpeedMap] = useState<Record<string, StreamSpeedResult>>({});
+  const [speedTesting, setSpeedTesting] = useState(false);
+  const speedRunIdRef = useRef(0);
+  const autoTestedKeyRef = useRef('');
 
   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const seekHintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -477,6 +483,89 @@ export default function PlayScreen() {
     });
   };
 
+  const sourceKeyOf = (s: SearchResult) => `${s.origin}:${s.source}:${s.id}`;
+
+  const runSourceSpeedTest = useCallback(
+    async (isAuto = false) => {
+      const list = availableSources.filter((s) => (s.episodes?.length || 0) > 0);
+      if (list.length === 0) return;
+      const runId = ++speedRunIdRef.current;
+      setSpeedTesting(true);
+      if (!isAuto) {
+        Toast.show({ type: 'info', text1: `正在测速 ${Math.min(list.length, 14)} 个片源…`, visibilityTime: 1800 });
+      }
+      const candidates = list.slice(0, 14).map((s) => ({
+        key: sourceKeyOf(s),
+        url: s.episodes[Math.min(epIndex, s.episodes.length - 1)] || s.episodes[0],
+        src: s,
+      }));
+      const results = await testStreamsBatch(candidates, {
+        concurrency: 5,
+        timeoutMs: 4000,
+        isAborted: () => speedRunIdRef.current !== runId,
+        onProgress: (k, r) => {
+          if (speedRunIdRef.current === runId) {
+            setSpeedMap((prev) => ({ ...prev, [k]: r }));
+          }
+        },
+      });
+      if (speedRunIdRef.current !== runId) return;
+      setSpeedTesting(false);
+
+      // Sort availableSources by fastest reachable first
+      const sorted = [...availableSources].sort((a, b) => {
+        const ra = results[sourceKeyOf(a)];
+        const rb = results[sourceKeyOf(b)];
+        const oa = ra?.ok ? 0 : 1;
+        const ob = rb?.ok ? 0 : 1;
+        if (oa !== ob) return oa - ob;
+        return (ra?.latencyMs ?? 99999) - (rb?.latencyMs ?? 99999);
+      });
+      setAvailableSources(sorted);
+
+      const fastest = sorted.find((s) => results[sourceKeyOf(s)]?.ok);
+      if (!fastest) {
+        if (!isAuto) {
+          Toast.show({ type: 'error', text1: '测速完成，未找到更快可用源', visibilityTime: 2000 });
+        }
+        return;
+      }
+      const fastestRes = results[sourceKeyOf(fastest)];
+      const curKey = variant ? sourceKeyOf(variant) : '';
+      const curRes = curKey ? results[curKey] : undefined;
+      const shouldSwitch =
+        !isAuto ||
+        !variant ||
+        !curRes?.ok ||
+        (curRes.latencyMs - fastestRes.latencyMs >= 400 && posRef.current < 8000);
+
+      if (shouldSwitch && sourceKeyOf(fastest) !== curKey) {
+        switchSource(fastest);
+        Toast.show({
+          type: 'success',
+          text1: `已优选最快源：${fastest.source_name} (${fastestRes.latencyMs}ms)`,
+          visibilityTime: 2200,
+        });
+      } else if (!isAuto) {
+        Toast.show({
+          type: 'info',
+          text1: `当前源已是较快线路 (${curRes?.latencyMs || fastestRes.latencyMs}ms)`,
+          visibilityTime: 2000,
+        });
+      }
+    },
+    [availableSources, epIndex, variant],
+  );
+
+  // Auto speed-test once per title when multiple sources are ready
+  useEffect(() => {
+    if (sourceSearching || availableSources.length < 2) return;
+    const key = `${displayTitle}:${availableSources.length > 0 ? 1 : 0}`;
+    if (autoTestedKeyRef.current === key) return;
+    autoTestedKeyRef.current = key;
+    runSourceSpeedTest(true);
+  }, [sourceSearching, availableSources.length, displayTitle, runSourceSpeedTest]);
+
   // Listen to phone Wi-Fi remote player controls
   useEffect(() => {
     return iceRemoteService.subscribe((action) => {
@@ -530,6 +619,9 @@ export default function PlayScreen() {
         case 'fullscreen':
           setFullscreen((f) => !f);
           break;
+        case 'speedTest':
+          runSourceSpeedTest(false);
+          break;
       }
     });
   });
@@ -548,12 +640,18 @@ export default function PlayScreen() {
       rate,
       fullscreen,
       isFav,
-      sources: availableSources.map((s, idx) => ({
-        index: idx,
-        name: s.source_name || s.source,
-        epCount: s.episodes?.length || 0,
-        active: !!variant && s.source === variant.source && s.id === variant.id,
-      })),
+      speedTesting,
+      sources: availableSources.map((s, idx) => {
+        const sp = speedMap[`${s.origin}:${s.source}:${s.id}`];
+        return {
+          index: idx,
+          name: s.source_name || s.source,
+          epCount: s.episodes?.length || 0,
+          active: !!variant && s.source === variant.source && s.id === variant.id,
+          latencyMs: sp?.ok ? sp.latencyMs : undefined,
+          speedOk: sp ? sp.ok : undefined,
+        };
+      }),
     });
   }, [
     displayTitle,
@@ -566,6 +664,8 @@ export default function PlayScreen() {
     rate,
     fullscreen,
     isFav,
+    speedTesting,
+    speedMap,
     availableSources,
   ]);
 
@@ -810,6 +910,20 @@ export default function PlayScreen() {
               <IceFavoriteHeartButton favorited={isFav} onToggle={handleToggleFav} />
             )}
             <Pressable
+              disabled={speedTesting || availableSources.length === 0}
+              onPress={() => runSourceSpeedTest(false)}
+              onFocus={() => setFocusedKey('topSpeed')}
+              onBlur={() => setFocusedKey(null)}
+              style={[styles.headingBtn, focusedKey === 'topSpeed' && styles.focusBrand]}
+            >
+              {speedTesting ? (
+                <ActivityIndicator size="small" color={ICE_COLORS.brand[300]} />
+              ) : (
+                <Zap size={15} color={ICE_COLORS.brand[300]} />
+              )}
+              <Text style={styles.headingBtnText}>{speedTesting ? '测速中' : '测速换源'}</Text>
+            </Pressable>
+            <Pressable
               onPress={() => setFullscreen(true)}
               onFocus={() => setFocusedKey('topFs')}
               onBlur={() => setFocusedKey(null)}
@@ -973,6 +1087,26 @@ export default function PlayScreen() {
                     </Text>
                   ) : (
                     <View style={styles.sourceList}>
+                      <Pressable
+                        disabled={speedTesting}
+                        onPress={() => runSourceSpeedTest(false)}
+                        onFocus={() => setFocusedKey('panelSpeed')}
+                        onBlur={() => setFocusedKey(null)}
+                        style={[
+                          styles.sourceRow,
+                          { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
+                          focusedKey === 'panelSpeed' && styles.focusBrand,
+                        ]}
+                      >
+                        {speedTesting ? (
+                          <ActivityIndicator size="small" color={ICE_COLORS.brand[300]} />
+                        ) : (
+                          <Zap size={14} color={ICE_COLORS.brand[300]} />
+                        )}
+                        <Text style={[styles.sourceName, { color: ICE_COLORS.brand[300] }]}>
+                          {speedTesting ? '正在测速所有片源…' : '一键测速并切换最快源'}
+                        </Text>
+                      </Pressable>
                       {availableSources.map((src) => {
                         const selected =
                           variant &&
@@ -980,6 +1114,7 @@ export default function PlayScreen() {
                           src.source === variant.source &&
                           String(src.id) === String(variant.id);
                         const fk = `src-${src.origin}-${src.source}-${src.id}`;
+                        const sp = speedMap[`${src.origin}:${src.source}:${src.id}`];
                         return (
                           <Pressable
                             key={fk}
@@ -1002,6 +1137,23 @@ export default function PlayScreen() {
                               >
                                 {src.source_name}
                               </Text>
+                              {sp && (
+                                <Text
+                                  style={{
+                                    fontSize: 11,
+                                    fontWeight: '700',
+                                    color: !sp.ok
+                                      ? ICE_COLORS.rose400
+                                      : sp.latencyMs < 600
+                                        ? ICE_COLORS.emerald400
+                                        : sp.latencyMs < 1500
+                                          ? ICE_COLORS.brand[300]
+                                          : ICE_COLORS.amber300,
+                                  }}
+                                >
+                                  {sp.ok ? `${sp.latencyMs}ms` : '不可用'}
+                                </Text>
+                              )}
                               <View
                                 style={[
                                   styles.originBadge,

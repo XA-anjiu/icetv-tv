@@ -31,11 +31,14 @@ import {
   Target,
   Tv,
   X,
+  Zap,
 } from 'lucide-react-native';
+import Toast from 'react-native-toast-message';
 import { ICE_COLORS } from '@/constants/IceTheme';
 import { IceTopNav } from '@/components/ice/IceTopNav';
 import { iceRemoteService } from '@/services/iceRemote';
 import { icetvClient } from '@/services/icetv';
+import { StreamSpeedResult, testStreamsBatch } from '@/services/speedTest';
 import { fetchM3uChannels } from '@/services/liveM3u';
 import { CHROME_UA } from '@/services/sources';
 import { useIceStore } from '@/stores/iceStore';
@@ -140,6 +143,10 @@ export default function LiveScreen() {
   const [fullscreen, setFullscreen] = useState(false);
   const [showFsBanner, setShowFsBanner] = useState(true);
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
+  const [lineSpeeds, setLineSpeeds] = useState<Record<number, StreamSpeedResult>>({});
+  const [speedTesting, setSpeedTesting] = useState(false);
+  const speedRunIdRef = useRef(0);
+  const autoTestedLiveRef = useRef('');
   const fsBannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const videoRef = useRef<Video>(null);
   const isScreenFocused = useIsFocused();
@@ -362,6 +369,80 @@ export default function LiveScreen() {
   );
   useTVEventHandler(handleTVEvent);
 
+  const runLiveLineSpeedTest = useCallback(
+    async (group: LiveChannelGroup | null, isAuto = false) => {
+      if (!group || !group.lines.length) return;
+      const runId = ++speedRunIdRef.current;
+      setSpeedTesting(true);
+      setLineSpeeds({});
+      if (!isAuto) {
+        Toast.show({
+          type: 'info',
+          text1: `正在测速「${group.name}」${group.lines.length} 条路线…`,
+          visibilityTime: 1800,
+        });
+      }
+      const items = group.lines.map((l, idx) => ({ key: String(idx), url: l.url }));
+      const results = await testStreamsBatch(items, {
+        concurrency: 5,
+        timeoutMs: 3800,
+        isAborted: () => speedRunIdRef.current !== runId,
+        onProgress: (k, r) => {
+          if (speedRunIdRef.current === runId) {
+            setLineSpeeds((prev) => ({ ...prev, [Number(k)]: r }));
+          }
+        },
+      });
+      if (speedRunIdRef.current !== runId) return;
+      setSpeedTesting(false);
+
+      let bestIdx = -1;
+      let bestMs = 99999;
+      for (let i = 0; i < group.lines.length; i++) {
+        const r = results[String(i)];
+        if (r?.ok && r.latencyMs < bestMs) {
+          bestMs = r.latencyMs;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx >= 0) {
+        if (bestIdx !== lineIndex) {
+          setLineIndex(bestIdx);
+          setPlaybackFailed(false);
+          setIsVideoLoading(true);
+          Toast.show({
+            type: 'success',
+            text1: `已优选线路 ${bestIdx + 1} (${bestMs}ms)`,
+            visibilityTime: 2000,
+          });
+        } else if (!isAuto) {
+          Toast.show({
+            type: 'info',
+            text1: `当前线路 ${bestIdx + 1} 最快 (${bestMs}ms)`,
+            visibilityTime: 2000,
+          });
+        }
+      } else if (!isAuto) {
+        Toast.show({
+          type: 'error',
+          text1: '测速完成，当前路线均连接超时',
+          visibilityTime: 2200,
+        });
+      }
+    },
+    [lineIndex],
+  );
+
+  // Auto speed-test routes when switching to a channel with multiple lines
+  useEffect(() => {
+    setLineSpeeds({});
+    if (!currentGroup || currentGroup.lines.length < 2) return;
+    const k = `${currentSource?.key || ''}:${currentGroup.groupKey}`;
+    if (autoTestedLiveRef.current === k) return;
+    autoTestedLiveRef.current = k;
+    runLiveLineSpeedTest(currentGroup, true);
+  }, [currentGroup, currentSource?.key, runLiveLineSpeedTest]);
+
   // Sync live state to phone companion web UI
   useEffect(() => {
     iceRemoteService.updateLiveState({
@@ -376,6 +457,12 @@ export default function LiveScreen() {
       fullscreen,
       loading: loadingChannels,
       errorText,
+      speedTesting,
+      lineSpeeds: Object.entries(lineSpeeds).map(([idx, r]) => ({
+        index: Number(idx),
+        ok: r.ok,
+        latencyMs: r.latencyMs,
+      })),
       channels: filteredChannels.map((c) => ({
         groupKey: c.groupKey,
         name: c.name,
@@ -390,6 +477,8 @@ export default function LiveScreen() {
     fullscreen,
     loadingChannels,
     errorText,
+    speedTesting,
+    lineSpeeds,
     filteredChannels,
   ]);
 
@@ -425,9 +514,12 @@ export default function LiveScreen() {
           setIsVideoLoading(true);
           setRetryTick((t) => t + 1);
           break;
+        case 'speedTest':
+          runLiveLineSpeedTest(currentGroup, false);
+          break;
       }
     });
-  }, [channels, currentGroup, sources, selectChannel, loadSourceChannels]);
+  }, [channels, currentGroup, sources, selectChannel, loadSourceChannels, runLiveLineSpeedTest]);
 
   const toggleFavChannel = (gk: string) => {
     setFavoriteKeys((prev) => ({ ...prev, [gk]: !prev[gk] }));
@@ -613,10 +705,32 @@ export default function LiveScreen() {
                         ]}
                       >
                         线路 {i + 1}
+                        {lineSpeeds[i]
+                          ? lineSpeeds[i].ok
+                            ? ` · ${lineSpeeds[i].latencyMs}ms`
+                            : ' · 慢'
+                          : ''}
                       </Text>
                     </Pressable>
                   ))}
                 </View>
+              )}
+
+              {currentGroup && (
+                <Pressable
+                  disabled={speedTesting}
+                  onPress={() => runLiveLineSpeedTest(currentGroup, false)}
+                  onFocus={() => setFocusedKey('liveSpeed')}
+                  onBlur={() => setFocusedKey(null)}
+                  style={[styles.headingBtn, focusedKey === 'liveSpeed' && styles.focusBrand]}
+                >
+                  {speedTesting ? (
+                    <ActivityIndicator size="small" color={ICE_COLORS.brand[300]} />
+                  ) : (
+                    <Zap size={15} color={ICE_COLORS.brand[300]} />
+                  )}
+                  <Text style={styles.headingBtnText}>{speedTesting ? '测速中' : '测速'}</Text>
+                </Pressable>
               )}
 
               {currentGroup && (

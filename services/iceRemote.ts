@@ -4,7 +4,7 @@ import { CURRENT_APP_VERSION } from './iceUpdate';
 import { icetvClient } from './icetv';
 import { getPosterCandidates } from './imageUrl';
 import { searchAllSources } from './localSources';
-import { BangumiCalendarDay, DoubanItem, todayWeekday, VideoGroup } from './iceTypes';
+import { BangumiCalendarDay, DoubanItem, VideoGroup } from './iceTypes';
 import { useIceStore } from '@/stores/iceStore';
 
 export type RemoteAction =
@@ -39,12 +39,13 @@ export type RemoteAction =
         | 'selectSource'
         | 'setRate'
         | 'toggleFav'
-        | 'fullscreen';
+        | 'fullscreen'
+        | 'speedTest';
       value?: number;
     }
   | {
       type: 'live';
-      cmd: 'selectChannel' | 'selectLine' | 'selectSource' | 'fullscreen' | 'retry';
+      cmd: 'selectChannel' | 'selectLine' | 'selectSource' | 'fullscreen' | 'retry' | 'speedTest';
       value?: string | number;
     }
   | {
@@ -64,6 +65,8 @@ export interface RemoteLiveState {
   fullscreen: boolean;
   loading: boolean;
   errorText: string;
+  speedTesting?: boolean;
+  lineSpeeds?: Array<{ index: number; ok: boolean; latencyMs: number }>;
   channels: Array<{ groupKey: string; name: string; lineCount: number }>;
 }
 
@@ -79,7 +82,15 @@ export interface RemotePlayerState {
   rate: number;
   fullscreen: boolean;
   isFav: boolean;
-  sources: Array<{ index: number; name: string; epCount: number; active: boolean }>;
+  speedTesting?: boolean;
+  sources: Array<{
+    index: number;
+    name: string;
+    epCount: number;
+    active: boolean;
+    latencyMs?: number;
+    speedOk?: boolean;
+  }>;
 }
 
 export interface RemoteSearchState {
@@ -143,7 +154,7 @@ function parseQueryParam(url: string, key: string): string {
 function bangumiToBrowse(days: BangumiCalendarDay[]): BrowseItemDTO[] {
   const out: BrowseItemDTO[] = [];
   const seen = new Set<string>();
-  const todayEn = todayWeekday();
+  const todayEn = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][new Date().getDay()];
   const ordered = [
     ...days.filter((d) => d.weekday?.en === todayEn),
     ...days.filter((d) => d.weekday?.en !== todayEn),
