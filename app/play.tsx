@@ -141,6 +141,23 @@ export default function PlayScreen() {
   const recordKey = variant ? recKey(variant) : '';
   const isFav = recordKey ? !!favorites[recordKey] : false;
 
+  // Sync local playback state whenever a new video/intent is pushed (e.g. from phone companion)
+  useEffect(() => {
+    if (activeVariant) {
+      setVariant(activeVariant);
+      setAvailableSources(activeGroup?.variants || [activeVariant]);
+      setEpIndex(activeEpisodeIndex || 0);
+      pickedInitialRef.current = !!activeVariant.episodes?.length;
+      setErrorMsg('');
+    } else if (playIntent?.title) {
+      setVariant(null);
+      setAvailableSources([]);
+      setEpIndex(0);
+      pickedInitialRef.current = false;
+      setErrorMsg('');
+    }
+  }, [activeVariant, activeGroup, activeEpisodeIndex, playIntent]);
+
   // 1. If opened with a variant lacking episodes (e.g. from source category / favorite), fetch detail
   useEffect(() => {
     if (!activeVariant || activeVariant.episodes?.length) return;

@@ -6,15 +6,16 @@ import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import Toast, { ToastConfig } from 'react-native-toast-message';
+import { IceRemoteModal } from '@/components/ice/IceRemoteModal';
 import { IceUpdateModal } from '@/components/ice/IceUpdateModal';
 import { ICE_COLORS } from '@/constants/IceTheme';
 import { iceRemoteService } from '@/services/iceRemote';
+import { recordToVariant } from '@/services/iceTypes';
 import {
   checkLatestRelease,
   CURRENT_APP_VERSION,
   downloadAndInstallApk,
   ReleaseInfo,
-  shouldAutoCheckUpdate,
 } from '@/services/iceUpdate';
 import { useIceStore } from '@/stores/iceStore';
 
@@ -54,6 +55,9 @@ export default function RootLayout() {
   const hydrate = useIceStore((s) => s.hydrate);
   const [updateRelease, setUpdateRelease] = useState<ReleaseInfo | null>(null);
   const [updateVisible, setUpdateVisible] = useState(false);
+  const [autoDownloadUpdate, setAutoDownloadUpdate] = useState(false);
+  const [startupQrVisible, setStartupQrVisible] = useState(false);
+  const startupQrShownRef = React.useRef(false);
   const latestReleaseRef = React.useRef<ReleaseInfo | null>(null);
 
   useEffect(() => {
@@ -73,12 +77,27 @@ export default function RootLayout() {
     });
   }, [hydrate]);
 
-  // Silent auto-check GitHub Release once every 6 hours
+  // Show phone remote QR modal once right after cold start; auto-close once phone connects
+  useEffect(() => {
+    if (!hydrated || startupQrShownRef.current) return;
+    startupQrShownRef.current = true;
+    const timer = setTimeout(() => {
+      setStartupQrVisible(true);
+    }, 650);
+    const unsubConn = iceRemoteService.onClientConnect(() => {
+      setStartupQrVisible(false);
+    });
+    return () => {
+      clearTimeout(timer);
+      unsubConn();
+    };
+  }, [hydrated]);
+
+  // Always check GitHub Release on every app launch; auto-download & install if newer version exists
   useEffect(() => {
     if (!hydrated) return;
     const timer = setTimeout(async () => {
       try {
-        if (!(await shouldAutoCheckUpdate())) return;
         const info = await checkLatestRelease();
         latestReleaseRef.current = info;
         iceRemoteService.updateOtaState({
@@ -90,22 +109,64 @@ export default function RootLayout() {
           error: '',
         });
         if (info.hasUpdate) {
+          setStartupQrVisible(false);
           setUpdateRelease(info);
+          setAutoDownloadUpdate(true);
           setUpdateVisible(true);
         }
       } catch {
         // silent ignore on auto-check
       }
-    }, 4000);
+    }, 1800);
     return () => clearTimeout(timer);
   }, [hydrated]);
 
-  // Listen to global phone remote nav/search/update commands
+  // Listen to global phone remote nav/search/direct-play/update commands
   useEffect(() => {
     iceRemoteService.ensureStarted().catch(() => {});
     return iceRemoteService.subscribe((action) => {
+      const store = useIceStore.getState();
       if (action.type === 'search' && action.query) {
         router.push({ pathname: '/search', params: { q: action.query } } as any);
+      } else if (action.type === 'playDouban' && action.title) {
+        store.setPlayIntent({
+          title: action.title,
+          year: action.year || '',
+          poster: action.poster || '',
+        });
+        router.push('/play' as any);
+      } else if (action.type === 'playPhoneSearch') {
+        const g = iceRemoteService.getPhoneSearchGroup(action.index);
+        if (g && g.variants.length) {
+          store.setActiveMedia(g.variants[0], g, 0);
+          router.push('/play' as any);
+        }
+      } else if (action.type === 'playRecord') {
+        const rec = store.records[action.key];
+        const v = rec ? recordToVariant(rec, action.key) : null;
+        if (v) {
+          store.setActiveMedia(v, null, rec.index ?? 0);
+          router.push('/play' as any);
+        }
+      } else if (action.type === 'playFav') {
+        const f = store.favorites[action.key];
+        if (f) {
+          store.setActiveMedia(
+            {
+              id: f.id,
+              title: f.title,
+              poster: f.poster || '',
+              episodes: [],
+              source: f.source,
+              source_name: f.source_name || '',
+              year: f.year || '',
+              origin: f.origin || 'local',
+            },
+            null,
+            0,
+          );
+          router.push('/play' as any);
+        }
       } else if (action.type === 'nav') {
         if (action.route === 'back') {
           if (router.canGoBack()) router.back();
@@ -223,10 +284,18 @@ export default function RootLayout() {
             <Stack.Screen name="+not-found" />
           </Stack>
         </View>
+        <IceRemoteModal
+          visible={startupQrVisible && !updateVisible}
+          onClose={() => setStartupQrVisible(false)}
+        />
         <IceUpdateModal
           visible={updateVisible}
           release={updateRelease}
-          onClose={() => setUpdateVisible(false)}
+          autoStart={autoDownloadUpdate}
+          onClose={() => {
+            setUpdateVisible(false);
+            setAutoDownloadUpdate(false);
+          }}
         />
         <Toast config={TV_TOAST_CONFIG} position="bottom" bottomOffset={36} />
       </ThemeProvider>

@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Download, RefreshCw, X } from 'lucide-react-native';
 import { ICE_COLORS } from '@/constants/IceTheme';
+import { iceRemoteService } from '@/services/iceRemote';
 import {
   CURRENT_APP_VERSION,
   downloadAndInstallApk,
@@ -13,19 +14,20 @@ import { TVPressable as Pressable } from './TVPressable';
 interface IceUpdateModalProps {
   visible: boolean;
   release: ReleaseInfo | null;
+  autoStart?: boolean;
   onClose: () => void;
 }
 
-export function IceUpdateModal({ visible, release, onClose }: IceUpdateModalProps) {
+export function IceUpdateModal({ visible, release, autoStart = false, onClose }: IceUpdateModalProps) {
   const [downloading, setDownloading] = useState(false);
   const [progress, setProgress] = useState(0);
   const [downloadedUri, setDownloadedUri] = useState('');
   const [error, setError] = useState('');
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
+  const autoTriggeredRef = useRef<string>('');
 
-  if (!release) return null;
-
-  const handleUpdate = async () => {
+  const handleUpdate = useCallback(async () => {
+    if (!release) return;
     if (downloadedUri) {
       launchApkInstaller(downloadedUri).catch((e: any) =>
         setError(String(e?.message || e)),
@@ -35,15 +37,43 @@ export function IceUpdateModal({ visible, release, onClose }: IceUpdateModalProp
     setDownloading(true);
     setError('');
     setProgress(0);
+    iceRemoteService.updateOtaState({
+      downloading: true,
+      progress: 0,
+      error: '',
+      message: `正在自动下载 v${release.version}…`,
+    });
     try {
-      const uri = await downloadAndInstallApk(release.downloadUrls, setProgress);
+      const uri = await downloadAndInstallApk(release.downloadUrls, (pct) => {
+        setProgress(pct);
+        iceRemoteService.updateOtaState({ progress: pct });
+      });
       setDownloadedUri(uri);
+      iceRemoteService.updateOtaState({
+        downloading: false,
+        progress: 100,
+        message: '下载完成，请在电视上确认安装',
+      });
     } catch (e: any) {
-      setError(String(e?.message || e));
+      const msg = String(e?.message || e);
+      setError(msg);
+      iceRemoteService.updateOtaState({
+        downloading: false,
+        error: msg,
+      });
     } finally {
       setDownloading(false);
     }
-  };
+  }, [release, downloadedUri]);
+
+  useEffect(() => {
+    if (!visible || !release || !autoStart) return;
+    if (autoTriggeredRef.current === release.version) return;
+    autoTriggeredRef.current = release.version;
+    handleUpdate();
+  }, [visible, release, autoStart, handleUpdate]);
+
+  if (!release) return null;
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>

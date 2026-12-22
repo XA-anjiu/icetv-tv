@@ -6,7 +6,7 @@ import { fetchWithTimeout } from './icetv';
 
 export const GITHUB_REPO = 'XA-anjiu/icetv-tv';
 // Keep version in TS source so Gradle/Metro always invalidates JS bundle cache on bump
-export const CURRENT_APP_VERSION = '1.3.22';
+export const CURRENT_APP_VERSION = '1.3.23';
 const LAST_CHECK_KEY = 'icetv_update_last_check_v1';
 const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000; // 6 hours
 
