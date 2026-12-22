@@ -149,7 +149,6 @@ export default function HomeScreen() {
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
-        removeClippedSubviews
       >
         <IceHero
           items={movieList.slice(0, 3)}
@@ -172,9 +171,8 @@ export default function HomeScreen() {
                 showsHorizontalScrollIndicator={false}
                 contentContainerStyle={styles.rowContent}
                 initialNumToRender={7}
-                maxToRenderPerBatch={5}
-                windowSize={3}
-                removeClippedSubviews
+                maxToRenderPerBatch={6}
+                windowSize={5}
                 renderItem={({ item: { rec, variant } }) => (
                   <IcePosterCard
                     width={156}
@@ -275,9 +273,8 @@ const PosterRow = memo(function PosterRow({
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={styles.rowContent}
         initialNumToRender={7}
-        maxToRenderPerBatch={5}
-        windowSize={3}
-        removeClippedSubviews
+        maxToRenderPerBatch={6}
+        windowSize={5}
         renderItem={({ item: it }) => (
           <IcePosterCard
             width={156}

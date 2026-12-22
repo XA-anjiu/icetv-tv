@@ -477,6 +477,7 @@ export default function PlayScreen() {
     <View style={fullscreen ? styles.fullscreenBox : styles.videoBox}>
       {!!currentUrl && (
         <Pressable
+          focusable={false}
           style={StyleSheet.absoluteFill}
           onPress={() => setShowOverlayControls((s) => !s)}
         >

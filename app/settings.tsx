@@ -3,15 +3,21 @@ import {
   ActivityIndicator,
   ScrollView,
   StyleSheet,
-  Switch,
   Text,
   TextInput,
   View,
 } from 'react-native';
 import { TVPressable as Pressable } from '@/components/ice/TVPressable';
-import { Database, Globe, LogOut, ShieldCheck, User } from 'lucide-react-native';
+import { Database, Download, Globe, LogOut, ShieldCheck, User } from 'lucide-react-native';
 import { ICE_COLORS } from '@/constants/IceTheme';
 import { IceTopNav } from '@/components/ice/IceTopNav';
+import { IceUpdateModal } from '@/components/ice/IceUpdateModal';
+import {
+  checkLatestRelease,
+  CURRENT_APP_VERSION,
+  GITHUB_REPO,
+  ReleaseInfo,
+} from '@/services/iceUpdate';
 import { DEFAULT_ICETV_BASE_URL, LOCAL_SOURCES } from '@/services/sources';
 import { useIceStore } from '@/stores/iceStore';
 
@@ -30,6 +36,28 @@ export default function SettingsScreen() {
   const [msg, setMsg] = useState('');
   const [isErr, setIsErr] = useState(false);
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateMsg, setUpdateMsg] = useState('');
+  const [releaseInfo, setReleaseInfo] = useState<ReleaseInfo | null>(null);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+
+  const handleCheckUpdate = async () => {
+    setCheckingUpdate(true);
+    setUpdateMsg('');
+    try {
+      const info = await checkLatestRelease();
+      if (info.hasUpdate) {
+        setReleaseInfo(info);
+        setUpdateModalOpen(true);
+      } else {
+        setUpdateMsg(`当前 v${CURRENT_APP_VERSION} 已是最新版本`);
+      }
+    } catch (e: any) {
+      setUpdateMsg(`检查失败：${String(e?.message || e)}`);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
 
   const enabledCount = useMemo(
     () => LOCAL_SOURCES.filter((s) => !disabledSources[s.key]).length,
@@ -146,6 +174,8 @@ export default function SettingsScreen() {
                 placeholder="密码（仅保存在本机用于自动续登）"
                 placeholderTextColor={ICE_COLORS.gray[500]}
                 secureTextEntry
+                returnKeyType="done"
+                onSubmitEditing={handleLogin}
                 onFocus={() => setFocusedKey('password')}
                 onBlur={() => setFocusedKey(null)}
               />
@@ -170,6 +200,35 @@ export default function SettingsScreen() {
               )}
             </View>
           </View>
+        </View>
+
+        {/* App Update Group */}
+        <Text style={styles.groupLabel}>应用更新（GitHub Release 自动拉取）</Text>
+        <View style={styles.groupCard}>
+          <Pressable
+            disabled={checkingUpdate}
+            onPress={handleCheckUpdate}
+            onFocus={() => setFocusedKey('checkUpdate')}
+            onBlur={() => setFocusedKey(null)}
+            style={[styles.row, focusedKey === 'checkUpdate' && styles.rowFocused]}
+          >
+            <View style={styles.rowIcon}>
+              <Download size={16} color={ICE_COLORS.brand[300]} />
+            </View>
+            <View style={styles.rowBody}>
+              <Text style={styles.rowTitle}>检查新版本（当前 v{CURRENT_APP_VERSION}）</Text>
+              <Text style={styles.rowSub}>
+                {updateMsg || `仓库：${GITHUB_REPO}（发现新版自动下载并安装）`}
+              </Text>
+            </View>
+            {checkingUpdate ? (
+              <ActivityIndicator size="small" color={ICE_COLORS.brand[400]} />
+            ) : (
+              <View style={styles.checkBadge}>
+                <Text style={styles.checkBadgeText}>检查更新</Text>
+              </View>
+            )}
+          </Pressable>
         </View>
 
         {/* Local 22 CMS Sources Group */}
@@ -227,18 +286,20 @@ export default function SettingsScreen() {
                       {s.host}
                     </Text>
                   </View>
-                  <Switch
-                    value={enabled}
-                    onValueChange={() => toggleSource(s.key)}
-                    trackColor={{ false: ICE_COLORS.gray[700], true: ICE_COLORS.brand[500] }}
-                    thumbColor={ICE_COLORS.white}
-                  />
+                  <View pointerEvents="none" style={[styles.toggleTrack, enabled && styles.toggleTrackOn]}>
+                    <View style={[styles.toggleThumb, enabled && styles.toggleThumbOn]} />
+                  </View>
                 </Pressable>
               </React.Fragment>
             );
           })}
         </View>
       </ScrollView>
+      <IceUpdateModal
+        visible={updateModalOpen}
+        release={releaseInfo}
+        onClose={() => setUpdateModalOpen(false)}
+      />
     </View>
   );
 }
@@ -437,5 +498,37 @@ const styles = StyleSheet.create({
   },
   focusRing: {
     borderColor: ICE_COLORS.brand[400],
+  },
+  checkBadge: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: ICE_COLORS.brandTint,
+  },
+  checkBadgeText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: ICE_COLORS.brand[300],
+  },
+  toggleTrack: {
+    width: 44,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: ICE_COLORS.gray[700],
+    padding: 2,
+    justifyContent: 'center',
+  },
+  toggleTrackOn: {
+    backgroundColor: ICE_COLORS.brand[500],
+  },
+  toggleThumb: {
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    backgroundColor: ICE_COLORS.white,
+    alignSelf: 'flex-start',
+  },
+  toggleThumbOn: {
+    alignSelf: 'flex-end',
   },
 });

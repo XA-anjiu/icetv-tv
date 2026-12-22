@@ -1,0 +1,187 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as FileSystem from 'expo-file-system';
+import * as IntentLauncher from 'expo-intent-launcher';
+import { Platform } from 'react-native';
+import pkg from '../package.json';
+import { fetchWithTimeout } from './icetv';
+
+export const GITHUB_REPO = 'XA-anjiu/icetv-tv';
+export const CURRENT_APP_VERSION: string = pkg.version || '1.3.15';
+const LAST_CHECK_KEY = 'icetv_update_last_check_v1';
+const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000; // 6 hours
+
+export interface ReleaseInfo {
+  version: string;
+  notes: string;
+  downloadUrls: string[];
+  hasUpdate: boolean;
+}
+
+export function compareVersions(a: string, b: string): number {
+  const pa = a.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = b.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const da = pa[i] || 0;
+    const db = pb[i] || 0;
+    if (da > db) return 1;
+    if (da < db) return -1;
+  }
+  return 0;
+}
+
+function buildMirrorUrls(directUrl: string): string[] {
+  if (!directUrl) return [];
+  return [
+    `https://ghfast.top/${directUrl}`,
+    `https://gh-proxy.com/${directUrl}`,
+    directUrl,
+  ];
+}
+
+export async function shouldAutoCheckUpdate(): Promise<boolean> {
+  if (Platform.OS !== 'android') return false;
+  try {
+    const raw = await AsyncStorage.getItem(LAST_CHECK_KEY);
+    if (!raw) return true;
+    const last = parseInt(raw, 10) || 0;
+    return Date.now() - last > CHECK_INTERVAL_MS;
+  } catch {
+    return true;
+  }
+}
+
+export async function markUpdateChecked(): Promise<void> {
+  try {
+    await AsyncStorage.setItem(LAST_CHECK_KEY, String(Date.now()));
+  } catch {
+    // ignore
+  }
+}
+
+export async function checkLatestRelease(): Promise<ReleaseInfo> {
+  await markUpdateChecked();
+
+  // 1. Try official GitHub Releases API first
+  try {
+    const r = await fetchWithTimeout(
+      `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`,
+      {
+        headers: {
+          Accept: 'application/vnd.github+json',
+          'User-Agent': 'IceTV-AndroidTV',
+        },
+      },
+      10000,
+    );
+    if (r.ok) {
+      const data = await r.json();
+      const rawTag = String(data?.tag_name || '').replace(/^v/i, '').trim();
+      if (rawTag) {
+        const assets: Array<{ name?: string; browser_download_url?: string }> = Array.isArray(
+          data?.assets,
+        )
+          ? data.assets
+          : [];
+        const apkAsset = assets.find((a) => (a.name || '').toLowerCase().endsWith('.apk'));
+        const directUrl =
+          apkAsset?.browser_download_url ||
+          `https://github.com/${GITHUB_REPO}/releases/download/v${rawTag}/IceTV-tv.apk`;
+        return {
+          version: rawTag,
+          notes: String(data?.body || '').trim(),
+          downloadUrls: buildMirrorUrls(directUrl),
+          hasUpdate: compareVersions(rawTag, CURRENT_APP_VERSION) > 0,
+        };
+      }
+    }
+  } catch {
+    // Fall through to China mirror package.json check
+  }
+
+  // 2. Fallback via China mirror reading package.json on main branch
+  const mirrorRawUrl = `https://ghfast.top/https://raw.githubusercontent.com/${GITHUB_REPO}/main/package.json?t=${Date.now()}`;
+  const r2 = await fetchWithTimeout(mirrorRawUrl, {}, 12000);
+  if (!r2.ok) {
+    throw new Error(`无法获取最新版本信息 (HTTP ${r2.status})`);
+  }
+  const remotePkg = await r2.json();
+  const remoteVersion = String(remotePkg?.version || '').replace(/^v/i, '').trim();
+  if (!remoteVersion) {
+    throw new Error('未解析到有效版本号');
+  }
+  const directUrl = `https://github.com/${GITHUB_REPO}/releases/download/v${remoteVersion}/IceTV-tv.apk`;
+  return {
+    version: remoteVersion,
+    notes: '发现新版本，点击立即更新自动下载安装。',
+    downloadUrls: buildMirrorUrls(directUrl),
+    hasUpdate: compareVersions(remoteVersion, CURRENT_APP_VERSION) > 0,
+  };
+}
+
+async function cleanOldApks(): Promise<void> {
+  try {
+    const dir = FileSystem.documentDirectory;
+    if (!dir) return;
+    const files = await FileSystem.readDirectoryAsync(dir);
+    for (const f of files) {
+      if (f.startsWith('IceTV_update_') && f.endsWith('.apk')) {
+        await FileSystem.deleteAsync(`${dir}${f}`, { idempotent: true }).catch(() => {});
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export async function downloadAndInstallApk(
+  urls: string[],
+  onProgress?: (percent: number) => void,
+): Promise<string> {
+  if (Platform.OS !== 'android') {
+    throw new Error('仅支持 Android 端自动安装');
+  }
+  const dir = FileSystem.documentDirectory;
+  if (!dir) throw new Error('无法访问应用存储目录');
+
+  await cleanOldApks();
+  const targetUri = `${dir}IceTV_update_${Date.now()}.apk`;
+  let lastErr: unknown = null;
+
+  for (const url of urls) {
+    try {
+      onProgress?.(0);
+      const task = FileSystem.createDownloadResumable(url, targetUri, {}, (dp) => {
+        if (dp.totalBytesExpectedToWrite > 0) {
+          const pct = Math.min(
+            100,
+            Math.round((dp.totalBytesWritten / dp.totalBytesExpectedToWrite) * 100),
+          );
+          onProgress?.(pct);
+        }
+      });
+      const res = await task.downloadAsync();
+      if (res && res.status >= 200 && res.status < 300 && res.uri) {
+        onProgress?.(100);
+        await launchApkInstaller(res.uri);
+        return res.uri;
+      }
+    } catch (e) {
+      lastErr = e;
+      await FileSystem.deleteAsync(targetUri, { idempotent: true }).catch(() => {});
+    }
+  }
+
+  throw new Error(
+    lastErr instanceof Error ? `下载失败：${lastErr.message}` : '所有下载源均失败，请稍后重试',
+  );
+}
+
+export async function launchApkInstaller(fileUri: string): Promise<void> {
+  const contentUri = await FileSystem.getContentUriAsync(fileUri);
+  await IntentLauncher.startActivityAsync('android.intent.action.VIEW', {
+    data: contentUri,
+    flags: 1, // FLAG_GRANT_READ_URI_PERMISSION
+    type: 'application/vnd.android.package-archive',
+  });
+}

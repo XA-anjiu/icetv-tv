@@ -134,7 +134,9 @@ export default function LiveScreen() {
 
   const [panelCollapsed, setPanelCollapsed] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
+  const [showFsBanner, setShowFsBanner] = useState(true);
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
+  const fsBannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const currentLine = currentGroup?.lines[lineIndex] || currentGroup?.lines[0] || null;
   const initDoneRef = useRef(false);
@@ -291,14 +293,36 @@ export default function LiveScreen() {
     return () => sub.remove();
   }, [fullscreen]);
 
+  const flashFsBanner = useCallback(() => {
+    setShowFsBanner(true);
+    if (fsBannerTimerRef.current) clearTimeout(fsBannerTimerRef.current);
+    fsBannerTimerRef.current = setTimeout(() => setShowFsBanner(false), 4000);
+  }, []);
+
+  useEffect(() => {
+    if (fullscreen) {
+      flashFsBanner();
+    }
+    return () => {
+      if (fsBannerTimerRef.current) clearTimeout(fsBannerTimerRef.current);
+    };
+  }, [fullscreen, currentGroup?.groupKey, flashFsBanner]);
+
   // TV D-pad Up/Down channel switching in fullscreen
   const handleTVEvent = useCallback(
     (evt: HWEvent) => {
       if (!fullscreen) return;
-      if (evt.eventType === 'up') stepChannel(-1);
-      else if (evt.eventType === 'down') stepChannel(1);
+      if (evt.eventType === 'up') {
+        stepChannel(-1);
+        flashFsBanner();
+      } else if (evt.eventType === 'down') {
+        stepChannel(1);
+        flashFsBanner();
+      } else if (evt.eventType === 'select' || evt.eventType === 'menu') {
+        flashFsBanner();
+      }
     },
-    [fullscreen, stepChannel],
+    [fullscreen, stepChannel, flashFsBanner],
   );
   useTVEventHandler(handleTVEvent);
 
@@ -422,8 +446,8 @@ export default function LiveScreen() {
         </View>
       )}
 
-      {/* Fullscreen Exit Pill */}
-      {fullscreen && (
+      {/* Fullscreen Exit Pill (auto-hides after 4s so it never blocks TV view) */}
+      {fullscreen && showFsBanner && (
         <Pressable
           onPress={() => setFullscreen(false)}
           onFocus={() => setFocusedKey('exitFs')}
@@ -432,7 +456,7 @@ export default function LiveScreen() {
         >
           <Minimize2 size={15} color={ICE_COLORS.white} />
           <Text style={styles.fsExitText}>
-            {currentGroup?.name || '直播'} · 退出全屏（↑↓ 切台）
+            {currentGroup?.name || '直播'} · 返回键退出全屏（↑↓ 切台）
           </Text>
         </Pressable>
       )}
