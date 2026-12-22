@@ -2,11 +2,11 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as FileSystem from 'expo-file-system';
 import * as IntentLauncher from 'expo-intent-launcher';
 import { Platform } from 'react-native';
-import pkg from '../package.json';
 import { fetchWithTimeout } from './icetv';
 
 export const GITHUB_REPO = 'XA-anjiu/icetv-tv';
-export const CURRENT_APP_VERSION: string = pkg.version || '1.3.15';
+// Keep version in TS source so Gradle/Metro always invalidates JS bundle cache on bump
+export const CURRENT_APP_VERSION = '1.3.18';
 const LAST_CHECK_KEY = 'icetv_update_last_check_v1';
 const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000; // 6 hours
 
