@@ -182,7 +182,10 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
       <button class="chip" data-cat="manju" onclick="loadBrowse('manju')">漫剧</button>
     </div>
 
-    <div id="browseStatus" class="muted">正在加载片单…</div>
+    <div class="between">
+      <div id="browseStatus" class="muted">正在加载片单…</div>
+      <button style="padding:4px 10px;font-size:11px;" onclick="loadBrowse(currentCat)">刷新片单</button>
+    </div>
     <div id="browseGrid" class="poster-grid"></div>
   </div>
 
@@ -406,7 +409,7 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
       post({ type: 'playDouban', title: title, year: year || '', poster: poster || '' }, '电视正在起播：' + title);
       switchTab('play');
     }
-    function loadBrowse(cat) {
+    function loadBrowse(cat, isRetry) {
       currentCat = cat;
       document.querySelectorAll('#catChips .chip').forEach(function(btn){
         btn.classList.toggle('active', btn.getAttribute('data-cat') === cat);
@@ -415,12 +418,15 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
       var grid = document.getElementById('browseGrid');
       st.textContent = '正在加载片单…';
       grid.innerHTML = '';
-      fetch('/api/browse?cat=' + encodeURIComponent(cat))
+      fetch('/api/browse?cat=' + encodeURIComponent(cat) + '&_t=' + Date.now())
         .then(function(r){ return r.json(); })
         .then(function(data){
           var items = data.items || [];
           if (!items.length) {
-            st.textContent = data.message || '该分类暂无数据，可直接用上方搜索框搜片';
+            st.textContent = data.message || '该分类暂无数据，可点右侧刷新或用上方搜索框搜片';
+            if (!isRetry) {
+              setTimeout(function(){ if (currentCat === cat) loadBrowse(cat, true); }, 2500);
+            }
             return;
           }
           st.textContent = '共 ' + items.length + ' 部影片 · 点任意海报电视直接开播';

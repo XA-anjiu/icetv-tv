@@ -244,7 +244,12 @@ class IceRemoteService {
         this.connectListeners.forEach((fn) => fn());
         return {
           statusCode: 200,
-          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+          headers: {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+            Pragma: 'no-cache',
+            Expires: '0',
+          } as Record<string, string>,
           body: getIceRemoteHTML(),
         };
       }
@@ -363,9 +368,13 @@ class IceRemoteService {
     if (cached && Date.now() - cached.ts < 5 * 60 * 1000) {
       return { items: cached.items };
     }
+    // Wait briefly if TV auto-login is still completing right after cold start
+    for (let wait = 0; wait < 6 && !useIceStore.getState().auth.loggedIn; wait++) {
+      await new Promise((r) => setTimeout(r, 500));
+    }
     const auth = useIceStore.getState().auth;
     if (!auth.loggedIn) {
-      return { items: [], message: '电视端尚未登录 IceTV，可直接用上方搜索框搜片' };
+      return { items: [], message: '电视端正在登录 IceTV，请稍候点击刷新或直接用上方搜索框搜片' };
     }
     try {
       let items: BrowseItemDTO[] = [];
@@ -465,14 +474,14 @@ class IceRemoteService {
 
   async ensureStarted(): Promise<string> {
     if (this.server.getIsRunning() && this.serverUrl) {
-      return this.serverUrl;
+      return `${this.serverUrl}/?v=${CURRENT_APP_VERSION}`;
     }
     this.serverUrl = await this.server.start();
-    return this.serverUrl;
+    return `${this.serverUrl}/?v=${CURRENT_APP_VERSION}`;
   }
 
   getUrl(): string {
-    return this.serverUrl;
+    return this.serverUrl ? `${this.serverUrl}/?v=${CURRENT_APP_VERSION}` : '';
   }
 }
 

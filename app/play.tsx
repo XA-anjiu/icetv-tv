@@ -130,6 +130,13 @@ export default function PlayScreen() {
   const [speedTesting, setSpeedTesting] = useState(false);
   const speedRunIdRef = useRef(0);
   const autoTestedKeyRef = useRef('');
+  const failedSourcesRef = useRef<Set<string>>(new Set());
+  const autoFallbackCountRef = useRef(0);
+  const loadedCurrentUrlRef = useRef(false);
+  const availableSourcesRef = useRef<SearchResult[]>(availableSources);
+  availableSourcesRef.current = availableSources;
+  const variantRef = useRef<SearchResult | null>(variant);
+  variantRef.current = variant;
 
   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const seekHintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -147,8 +154,11 @@ export default function PlayScreen() {
   const recordKey = variant ? recKey(variant) : '';
   const isFav = recordKey ? !!favorites[recordKey] : false;
 
-  // Sync local playback state whenever a new video/intent is pushed (e.g. from phone companion)
+  // Sync local playback state whenever a new video/intent is pushed externally (e.g. from phone companion)
   useEffect(() => {
+    failedSourcesRef.current.clear();
+    autoFallbackCountRef.current = 0;
+    setSpeedMap({});
     if (activeVariant) {
       setVariant(activeVariant);
       setAvailableSources(activeGroup?.variants || [activeVariant]);
@@ -302,12 +312,48 @@ export default function PlayScreen() {
 
   useEffect(() => {
     resumedRef.current = false;
+    loadedCurrentUrlRef.current = false;
     setIsBuffering(true);
     setErrorMsg('');
     setPositionMs(0);
     setDurationMs(0);
     posRef.current = 0;
     durRef.current = 0;
+
+    if (!currentUrl) return;
+    // Watchdog: if ExoPlayer stays stuck buffering > 8s without onLoad, auto-switch to next available source
+    const watchdog = setTimeout(() => {
+      if (loadedCurrentUrlRef.current || !canPlayRef.current) return;
+      const curVar = variantRef.current;
+      if (curVar) {
+        const curK = `${curVar.origin}:${curVar.source}:${curVar.id}`;
+        failedSourcesRef.current.add(curK);
+        setSpeedMap((prev) => ({ ...prev, [curK]: { ok: false, latencyMs: 99999 } }));
+      }
+      if (autoFallbackCountRef.current < 5) {
+        const nextSrc = availableSourcesRef.current.find(
+          (s) =>
+            (s.episodes?.length || 0) > 0 &&
+            !failedSourcesRef.current.has(`${s.origin}:${s.source}:${s.id}`),
+        );
+        if (nextSrc) {
+          autoFallbackCountRef.current += 1;
+          Toast.show({
+            type: 'info',
+            text1: `当前源缓冲超时，自动切换：${nextSrc.source_name}`,
+            visibilityTime: 2000,
+          });
+          setVariant(nextSrc);
+          setEpIndex((idx) => Math.min(idx, Math.max(0, (nextSrc.episodes?.length || 1) - 1)));
+          setErrorMsg('');
+          return;
+        }
+      }
+      setIsBuffering(false);
+      setErrorMsg('视频缓冲超时，请点「测速换源」或切换其他源');
+    }, 8000);
+
+    return () => clearTimeout(watchdog);
   }, [currentUrl, retryTick]);
 
   useEffect(() => {
@@ -408,6 +454,7 @@ export default function PlayScreen() {
   useTVEventHandler(handleTVEvent);
 
   const handleLoad = async () => {
+    loadedCurrentUrlRef.current = true;
     setIsBuffering(false);
     setErrorMsg('');
     if (!resumedRef.current && recordKey) {
@@ -466,7 +513,6 @@ export default function PlayScreen() {
     const nextIdx = Math.min(epIndex, Math.max(0, (next.episodes?.length || 1) - 1));
     setVariant(next);
     setEpIndex(nextIdx);
-    setActiveMedia(next, activeGroup, nextIdx);
     setErrorMsg('');
   };
 
@@ -491,17 +537,18 @@ export default function PlayScreen() {
       if (list.length === 0) return;
       const runId = ++speedRunIdRef.current;
       setSpeedTesting(true);
+      const maxTest = isAuto ? 8 : 12;
       if (!isAuto) {
-        Toast.show({ type: 'info', text1: `正在测速 ${Math.min(list.length, 14)} 个片源…`, visibilityTime: 1800 });
+        Toast.show({ type: 'info', text1: `正在极速测速 ${Math.min(list.length, maxTest)} 个片源…`, visibilityTime: 1600 });
       }
-      const candidates = list.slice(0, 14).map((s) => ({
+      const candidates = list.slice(0, maxTest).map((s) => ({
         key: sourceKeyOf(s),
         url: s.episodes[Math.min(epIndex, s.episodes.length - 1)] || s.episodes[0],
         src: s,
       }));
       const results = await testStreamsBatch(candidates, {
-        concurrency: 5,
-        timeoutMs: 4000,
+        concurrency: 6,
+        timeoutMs: isAuto ? 2200 : 2800,
         isAborted: () => speedRunIdRef.current !== runId,
         onProgress: (k, r) => {
           if (speedRunIdRef.current === runId) {
@@ -523,7 +570,7 @@ export default function PlayScreen() {
       });
       setAvailableSources(sorted);
 
-      const fastest = sorted.find((s) => results[sourceKeyOf(s)]?.ok);
+      const fastest = sorted.find((s) => results[sourceKeyOf(s)]?.ok && !failedSourcesRef.current.has(sourceKeyOf(s)));
       if (!fastest) {
         if (!isAuto) {
           Toast.show({ type: 'error', text1: '测速完成，未找到更快可用源', visibilityTime: 2000 });
@@ -533,28 +580,29 @@ export default function PlayScreen() {
       const fastestRes = results[sourceKeyOf(fastest)];
       const curKey = variant ? sourceKeyOf(variant) : '';
       const curRes = curKey ? results[curKey] : undefined;
+      const alreadySmoothlyPlaying = isPlaying && posRef.current > 2000 && !errorMsg;
       const shouldSwitch =
         !isAuto ||
         !variant ||
-        !curRes?.ok ||
-        (curRes.latencyMs - fastestRes.latencyMs >= 400 && posRef.current < 8000);
+        !!errorMsg ||
+        (!alreadySmoothlyPlaying && (!curRes?.ok || curRes.latencyMs - fastestRes.latencyMs >= 350));
 
       if (shouldSwitch && sourceKeyOf(fastest) !== curKey) {
         switchSource(fastest);
         Toast.show({
           type: 'success',
           text1: `已优选最快源：${fastest.source_name} (${fastestRes.latencyMs}ms)`,
-          visibilityTime: 2200,
+          visibilityTime: 2000,
         });
       } else if (!isAuto) {
         Toast.show({
           type: 'info',
           text1: `当前源已是较快线路 (${curRes?.latencyMs || fastestRes.latencyMs}ms)`,
-          visibilityTime: 2000,
+          visibilityTime: 1800,
         });
       }
     },
-    [availableSources, epIndex, variant],
+    [availableSources, epIndex, variant, isPlaying, errorMsg],
   );
 
   // Auto speed-test once per title when multiple sources are ready
@@ -700,7 +748,29 @@ export default function PlayScreen() {
             onPlaybackStatusUpdate={handleStatusUpdate}
             onError={(err) => {
               setIsBuffering(false);
-              setErrorMsg(String(err || '媒体加载失败，源站响应异常'));
+              if (variant) {
+                const curK = sourceKeyOf(variant);
+                failedSourcesRef.current.add(curK);
+                setSpeedMap((prev) => ({ ...prev, [curK]: { ok: false, latencyMs: 99999 } }));
+              }
+              if (autoFallbackCountRef.current < 4) {
+                const nextFallback = availableSources.find(
+                  (s) =>
+                    (s.episodes?.length || 0) > 0 &&
+                    !failedSourcesRef.current.has(sourceKeyOf(s)),
+                );
+                if (nextFallback) {
+                  autoFallbackCountRef.current += 1;
+                  Toast.show({
+                    type: 'info',
+                    text1: `当前源播放失败，自动切换：${nextFallback.source_name}`,
+                    visibilityTime: 1800,
+                  });
+                  switchSource(nextFallback);
+                  return;
+                }
+              }
+              setErrorMsg(String(err || '媒体加载失败，请点「测速换源」切换其他线路'));
             }}
           />
         </Pressable>
