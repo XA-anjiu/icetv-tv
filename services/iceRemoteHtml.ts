@@ -67,26 +67,30 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
     .chip.active { background: rgba(61,141,198,0.24); border-color: var(--brand2); color: #fff; }
     .chip-sm { padding: 5px 11px; font-size: 12px; }
     .filter-box { display: flex; flex-direction: column; gap: 7px; }
-    /* Poster 3-col grid */
-    .poster-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+    /* Poster 3-col grid — strict uniform 2:3 sizing across all Android/iOS WebViews */
+    .poster-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; width: 100%; }
     .poster-card {
       display: flex; flex-direction: column; gap: 5px; background: transparent;
       padding: 0; text-align: left; border-radius: 10px;
+      width: 100%; min-width: 0; max-width: 100%; overflow: hidden;
     }
     .poster-wrap {
-      position: relative; width: 100%; aspect-ratio: 2 / 3; border-radius: 10px;
+      position: relative; width: 100%; height: 0; padding-top: 150%; border-radius: 10px;
       overflow: hidden; background: var(--card2); border: 1px solid var(--border);
     }
-    .poster-wrap img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .poster-wrap img { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
     .poster-rate {
-      position: absolute; top: 5px; right: 5px; font-size: 10px; font-weight: 700;
+      position: absolute; top: 5px; right: 5px; z-index: 2; font-size: 10px; font-weight: 700;
       padding: 2px 5px; border-radius: 6px; background: rgba(0,0,0,0.74); color: var(--amber);
     }
     .poster-title {
-      font-size: 12px; font-weight: 600; color: var(--text);
+      font-size: 12px; font-weight: 600; color: var(--text); width: 100%;
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     }
-    .poster-sub { font-size: 11px; color: var(--muted); }
+    .poster-sub {
+      font-size: 11px; color: var(--muted); width: 100%;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
     .load-more-btn {
       width: 100%; padding: 12px; border-radius: 12px;
       background: rgba(61,141,198,0.16); color: var(--brand2);
@@ -236,6 +240,15 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
         <div class="chips" id="rateChips"></div>
         <button id="favBtn" onclick="sendPlayer('toggleFav')" style="padding:7px 12px;font-size:12px;">♡ 收藏</button>
       </div>
+
+      <div class="row" style="gap:6px;padding-top:4px;border-top:1px solid var(--border);">
+        <button id="playMuteBtn" style="padding:7px 10px;font-size:12px;" onclick="toggleVolumeMute('player')">🔊</button>
+        <button style="padding:7px 10px;font-size:12px;" onclick="stepVolume(-10,'player')">－</button>
+        <input id="playVolSlider" class="range" type="range" min="0" max="100" value="100"
+          oninput="onVolInput(this.value)" onchange="onVolCommit(this.value,'player')" />
+        <button style="padding:7px 10px;font-size:12px;" onclick="stepVolume(10,'player')">＋</button>
+        <span class="label" id="playVolVal" style="width:34px;text-align:right;">100%</span>
+      </div>
     </div>
 
     <div class="card">
@@ -277,6 +290,14 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
         <button onclick="sendLive('fullscreen')">⛶ 全屏切换</button>
         <button onclick="sendLive('retry')">↻ 重试播放</button>
         <button onclick="sendNav('/live')">📺 打开直播页</button>
+      </div>
+      <div class="row" style="gap:6px;padding-top:4px;border-top:1px solid var(--border);">
+        <button id="liveMuteBtn" style="padding:7px 10px;font-size:12px;" onclick="toggleVolumeMute('live')">🔊</button>
+        <button style="padding:7px 10px;font-size:12px;" onclick="stepVolume(-10,'live')">－</button>
+        <input id="liveVolSlider" class="range" type="range" min="0" max="100" value="100"
+          oninput="onVolInput(this.value)" onchange="onVolCommit(this.value,'live')" />
+        <button style="padding:7px 10px;font-size:12px;" onclick="stepVolume(10,'live')">＋</button>
+        <span class="label" id="liveVolVal" style="width:34px;text-align:right;">100%</span>
       </div>
       <div id="liveSourcesWrap" class="chips"></div>
       <div id="liveLinesWrap" class="chips"></div>
@@ -379,6 +400,9 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
     var epReverse = false;
     var seeking = false;
     var seekLockUntil = 0;
+    var volLockUntil = 0;
+    var curVol = 100;
+    var curMuted = false;
     var liveChannelsCache = [];
     var fetchedLiveVer = -1;
     var lastLiveSig = '';
@@ -745,6 +769,34 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
       lastEpSig = '';
       if (S) renderPlayer(S.player || {});
     }
+    function syncVolUI(v, m) {
+      curVol = Math.max(0, Math.min(100, Math.round(v)));
+      curMuted = !!m;
+      var icon = (curMuted || curVol === 0) ? '🔇' : '🔊';
+      var txt = curMuted ? '静音' : (curVol + '%');
+      ['playVolSlider','liveVolSlider'].forEach(function(id){ var el = document.getElementById(id); if (el) el.value = curVol; });
+      ['playVolVal','liveVolVal'].forEach(function(id){ var el = document.getElementById(id); if (el) el.textContent = txt; });
+      ['playMuteBtn','liveMuteBtn'].forEach(function(id){ var el = document.getElementById(id); if (el) el.textContent = icon; });
+    }
+    function onVolInput(v) {
+      volLockUntil = Date.now() + 2000;
+      syncVolUI(Number(v), false);
+    }
+    function onVolCommit(v, target) {
+      volLockUntil = Date.now() + 2000;
+      var nv = Math.max(0, Math.min(100, Math.round(Number(v))));
+      syncVolUI(nv, nv === 0);
+      post({ type: target, cmd: 'setVolume', value: nv }, '音量 ' + nv + '%');
+    }
+    function stepVolume(delta, target) {
+      var nv = Math.max(0, Math.min(100, (curMuted ? 0 : curVol) + delta));
+      onVolCommit(nv, target);
+    }
+    function toggleVolumeMute(target) {
+      volLockUntil = Date.now() + 2000;
+      syncVolUI(curVol, !curMuted);
+      post({ type: target, cmd: 'toggleMute' }, !curMuted ? '已静音' : '已取消静音');
+    }
     function onSeekInput(v) { seeking = true; document.getElementById('playPos').textContent = fmt(Number(v)); }
     function onSeekCommit(v) {
       seeking = false;
@@ -870,6 +922,9 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
 
       renderPlayer(S.player || {});
       updateMiniBar();
+      if (Date.now() > volLockUntil && typeof S.volume === 'number') {
+        syncVolUI(S.volume, !!S.muted);
+      }
 
       // Live panel
       var lv = S.live || {};

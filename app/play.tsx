@@ -117,6 +117,10 @@ export default function PlayScreen() {
 
   // Playback state
   const [isPlaying, setIsPlaying] = useState(true);
+  const [userPaused, setUserPaused] = useState(false);
+  const userPausedRef = useRef(false);
+  const [volume, setVolume] = useState(() => (iceRemoteService.getState().volume ?? 100) / 100);
+  const [muted, setMuted] = useState(() => !!iceRemoteService.getState().muted);
   const [isBuffering, setIsBuffering] = useState(true);
   const [positionMs, setPositionMs] = useState(0);
   const [durationMs, setDurationMs] = useState(0);
@@ -315,6 +319,8 @@ export default function PlayScreen() {
   useEffect(() => {
     resumedRef.current = false;
     loadedCurrentUrlRef.current = false;
+    userPausedRef.current = false;
+    setUserPaused(false);
     setIsBuffering(true);
     setErrorMsg('');
     setPositionMs(0);
@@ -403,9 +409,14 @@ export default function PlayScreen() {
   const togglePlayPause = useCallback(async () => {
     try {
       if (isPlaying) {
+        userPausedRef.current = true;
+        setUserPaused(true);
+        setIsBuffering(false);
         await videoRef.current?.pauseAsync();
         setIsPlaying(false);
       } else {
+        userPausedRef.current = false;
+        setUserPaused(false);
         await videoRef.current?.playAsync();
         setIsPlaying(true);
       }
@@ -413,6 +424,29 @@ export default function PlayScreen() {
       // ignore
     }
   }, [isPlaying]);
+
+  const applyVolume = useCallback((pct: number) => {
+    const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+    const nextMuted = clamped === 0;
+    setVolume(clamped / 100);
+    setMuted(nextMuted);
+    iceRemoteService.setVolumeState(clamped, nextMuted);
+    setSeekHint(nextMuted ? '静音' : `音量 ${clamped}%`);
+    if (seekHintTimerRef.current) clearTimeout(seekHintTimerRef.current);
+    seekHintTimerRef.current = setTimeout(() => setSeekHint(''), 1500);
+  }, []);
+
+  const toggleMute = useCallback(() => {
+    setMuted((prev) => {
+      const next = !prev;
+      const pct = Math.round(volume * 100);
+      iceRemoteService.setVolumeState(pct, next);
+      setSeekHint(next ? '已静音' : `音量 ${pct}%`);
+      if (seekHintTimerRef.current) clearTimeout(seekHintTimerRef.current);
+      seekHintTimerRef.current = setTimeout(() => setSeekHint(''), 1500);
+      return next;
+    });
+  }, [volume]);
 
   const seekBy = useCallback(async (deltaMs: number) => {
     const rawTarget = Math.max(0, posRef.current + deltaMs);
@@ -496,9 +530,9 @@ export default function PlayScreen() {
   const handleStatusUpdate = (status: AVPlaybackStatus) => {
     if (!status.isLoaded) return;
     setIsPlaying((prev) => (prev === status.isPlaying ? prev : status.isPlaying));
-    // ExoPlayer keeps status.isBuffering=true while pre-fetching HLS segments even during smooth playback!
-    // Only show buffering overlay when playback is actually stalled (!isPlaying).
-    const nextBuf = !status.isPlaying && Boolean(status.isBuffering);
+    // ExoPlayer keeps status.isBuffering=true while pre-fetching HLS segments even when paused or smoothly playing!
+    // Never show buffering overlay when user intentionally paused.
+    const nextBuf = !userPausedRef.current && !status.isPlaying && Boolean(status.isBuffering);
     setIsBuffering((prev) => (prev === nextBuf ? prev : nextBuf));
     posRef.current = status.positionMillis || 0;
     durRef.current = status.durationMillis || 0;
@@ -690,6 +724,12 @@ export default function PlayScreen() {
       case 'speedTest':
         runSourceSpeedTest(false);
         break;
+      case 'setVolume':
+        applyVolume(Number(action.value ?? 100));
+        break;
+      case 'toggleMute':
+        toggleMute();
+        break;
     }
   };
 
@@ -765,7 +805,9 @@ export default function PlayScreen() {
             source={{ uri: currentUrl, headers: { 'User-Agent': CHROME_UA } }}
             style={StyleSheet.absoluteFill}
             resizeMode={ResizeMode.CONTAIN}
-            shouldPlay={isScreenFocused && appActive}
+            shouldPlay={isScreenFocused && appActive && !userPaused}
+            volume={volume}
+            isMuted={muted}
             rate={rate}
             onLoad={handleLoad}
             onPlaybackStatusUpdate={handleStatusUpdate}
@@ -799,8 +841,8 @@ export default function PlayScreen() {
         </Pressable>
       )}
 
-      {/* IceTV PlayerStateOverlay: Searching / Buffering */}
-      {(!currentUrl || isBuffering) && !errorMsg && (
+      {/* IceTV PlayerStateOverlay: Searching / Buffering (never shown when user intentionally paused) */}
+      {(!currentUrl || (isBuffering && !userPaused)) && !errorMsg && (
         <View pointerEvents="none" style={styles.stateOverlay}>
           <ActivityIndicator size="large" color={ICE_COLORS.brand[400]} />
           <Text style={styles.stateTitle}>
@@ -809,6 +851,13 @@ export default function PlayScreen() {
           {!!searchStatus && !currentUrl && (
             <Text style={styles.stateSub}>{searchStatus}</Text>
           )}
+        </View>
+      )}
+
+      {/* Clean Pause Badge (when user paused, show clean pause indicator instead of buffering spinner) */}
+      {!!currentUrl && userPaused && !errorMsg && (
+        <View pointerEvents="none" style={styles.seekToast}>
+          <Text style={styles.seekToastText}>⏸ 已暂停</Text>
         </View>
       )}
 

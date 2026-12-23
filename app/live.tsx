@@ -141,6 +141,8 @@ export default function LiveScreen() {
 
   const [panelCollapsed, setPanelCollapsed] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
+  const [volume, setVolume] = useState(() => (iceRemoteService.getState().volume ?? 100) / 100);
+  const [muted, setMuted] = useState(() => !!iceRemoteService.getState().muted);
   const [showFsBanner, setShowFsBanner] = useState(true);
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const [lineSpeeds, setLineSpeeds] = useState<Record<number, StreamSpeedResult>>({});
@@ -517,9 +519,28 @@ export default function LiveScreen() {
         case 'speedTest':
           runLiveLineSpeedTest(currentGroup, false);
           break;
+        case 'setVolume': {
+          const pct = Math.max(0, Math.min(100, Math.round(Number(action.value ?? 100))));
+          const nextMuted = pct === 0;
+          setVolume(pct / 100);
+          setMuted(nextMuted);
+          iceRemoteService.setVolumeState(pct, nextMuted);
+          Toast.show({ type: 'info', text1: nextMuted ? '静音' : `音量 ${pct}%`, visibilityTime: 1200 });
+          break;
+        }
+        case 'toggleMute': {
+          setMuted((prev) => {
+            const next = !prev;
+            const pct = Math.round(volume * 100);
+            iceRemoteService.setVolumeState(pct, next);
+            Toast.show({ type: 'info', text1: next ? '已静音' : `音量 ${pct}%`, visibilityTime: 1200 });
+            return next;
+          });
+          break;
+        }
       }
     });
-  }, [channels, currentGroup, sources, selectChannel, loadSourceChannels, runLiveLineSpeedTest]);
+  }, [channels, currentGroup, sources, selectChannel, loadSourceChannels, runLiveLineSpeedTest, volume]);
 
   const toggleFavChannel = (gk: string) => {
     setFavoriteKeys((prev) => ({ ...prev, [gk]: !prev[gk] }));
@@ -574,6 +595,8 @@ export default function LiveScreen() {
           style={StyleSheet.absoluteFill}
           resizeMode={ResizeMode.CONTAIN}
           shouldPlay={canPlayLive}
+          volume={volume}
+          isMuted={muted}
           onLoadStart={() => {
             setIsVideoLoading(true);
             setPlaybackFailed(false);

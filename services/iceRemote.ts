@@ -57,12 +57,14 @@ export type RemoteAction =
         | 'setRate'
         | 'toggleFav'
         | 'fullscreen'
-        | 'speedTest';
+        | 'speedTest'
+        | 'setVolume'
+        | 'toggleMute';
       value?: number;
     }
   | {
       type: 'live';
-      cmd: 'selectChannel' | 'selectLine' | 'selectSource' | 'fullscreen' | 'retry' | 'speedTest';
+      cmd: 'selectChannel' | 'selectLine' | 'selectSource' | 'fullscreen' | 'retry' | 'speedTest' | 'setVolume' | 'toggleMute';
       value?: string | number;
     }
   | {
@@ -132,6 +134,8 @@ export interface RemoteUpdateState {
 
 export interface RemoteSyncState {
   page: 'home' | 'channel' | 'live' | 'play' | 'search' | 'me' | 'settings';
+  volume: number; // 0..100
+  muted: boolean;
   live: RemoteLiveState;
   player: RemotePlayerState;
   search: RemoteSearchState;
@@ -211,6 +215,8 @@ class IceRemoteService {
 
   private state: RemoteSyncState = {
     page: 'home',
+    volume: 100,
+    muted: false,
     live: {
       active: false,
       sourceKey: '',
@@ -644,6 +650,11 @@ class IceRemoteService {
 
   setPage(page: RemoteSyncState['page']) {
     this.state.page = page;
+  }
+
+  setVolumeState(volume: number, muted?: boolean) {
+    this.state.volume = Math.max(0, Math.min(100, Math.round(volume)));
+    if (muted !== undefined) this.state.muted = muted;
   }
 
   updateLiveState(patch: Partial<RemoteLiveState>) {
