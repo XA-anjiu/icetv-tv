@@ -1,3 +1,4 @@
+import { NativeEventEmitter, NativeModules } from 'react-native';
 import TCPHttpServer from './tcpHttpServer';
 import { getIceRemoteHTML } from './iceRemoteHtml';
 import { CURRENT_APP_VERSION } from './iceUpdate';
@@ -207,11 +208,14 @@ function bangumiByWeekday(days: BangumiCalendarDay[], weekday: string): BrowseIt
 
 class IceRemoteService {
   private server = new TCPHttpServer();
+  private nativeServer = (NativeModules as any).NativeRemoteServer || null;
+  private nativeEmitter: NativeEventEmitter | null = null;
   private listeners = new Set<ActionListener>();
   private connectListeners = new Set<ConnectListener>();
   private serverUrl = '';
   private browseCache = new Map<string, { ts: number; data: BrowseResponseDTO }>();
   private lastPhoneSearchGroups: VideoGroup[] = [];
+  private nativeSyncTimer: ReturnType<typeof setTimeout> | null = null;
 
   private state: RemoteSyncState = {
     page: 'home',
@@ -264,172 +268,215 @@ class IceRemoteService {
   };
 
   constructor() {
-    this.server.setRequestHandler(async (req) => {
-      const jsonHeaders: Record<string, string> = {
-        'Content-Type': 'application/json; charset=utf-8',
-        'Cache-Control': 'no-store',
-      };
-
-      if (req.method === 'GET' && (req.url === '/' || req.url.startsWith('/?'))) {
+    if (this.nativeServer) {
+      this.nativeEmitter = new NativeEventEmitter(this.nativeServer);
+      this.nativeEmitter.addListener('IceRemoteClientConnect', () => {
         this.connectListeners.forEach((fn) => fn());
-        return {
-          statusCode: 200,
-          headers: {
-            'Content-Type': 'text/html; charset=utf-8',
-            'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
-            Pragma: 'no-cache',
-            Expires: '0',
-          } as Record<string, string>,
-          body: getIceRemoteHTML(),
-        };
-      }
-
-      if (req.method === 'GET' && (req.url === '/api/ping' || req.url.startsWith('/api/ping?'))) {
-        return {
-          statusCode: 200,
-          headers: jsonHeaders,
-          body: JSON.stringify({
-            ok: true,
-            app: 'IceTV-TV',
-            version: CURRENT_APP_VERSION,
-            page: this.state.page,
-          }),
-        };
-      }
-
-      if (req.method === 'GET' && (req.url === '/state' || req.url.startsWith('/state?'))) {
-        // Lightweight /state payload: omit heavy live.channels array (fetched separately only on change)
-        const { channels: _omitted, ...liveLite } = this.state.live;
-        const liteState = {
-          ...this.state,
-          live: {
-            ...liveLite,
-            channelCount: this.state.live.channels.length,
-            channelsVersion: this.state.live.channelsVersion || 0,
-          },
-        };
-        return {
-          statusCode: 200,
-          headers: jsonHeaders,
-          body: JSON.stringify(liteState),
-        };
-      }
-
-      if (req.method === 'GET' && req.url.startsWith('/api/live-channels')) {
-        return {
-          statusCode: 200,
-          headers: jsonHeaders,
-          body: JSON.stringify({
-            version: this.state.live.channelsVersion || 0,
-            channels: this.state.live.channels || [],
-          }),
-        };
-      }
-
-      if (req.method === 'GET' && req.url.startsWith('/api/browse')) {
-        const cat = parseQueryParam(req.url, 'cat') || 'home';
-        const primary = parseQueryParam(req.url, 'primary');
-        const secondary = parseQueryParam(req.url, 'secondary');
-        const weekday = parseQueryParam(req.url, 'weekday');
-        const classId = parseQueryParam(req.url, 'classId');
-        const page = Math.max(1, parseInt(parseQueryParam(req.url, 'page') || '1', 10) || 1);
-        const data = await this.handleBrowse({ cat, primary, secondary, weekday, classId, page });
-        return {
-          statusCode: 200,
-          headers: jsonHeaders,
-          body: JSON.stringify(data),
-        };
-      }
-
-      if (req.method === 'GET' && req.url.startsWith('/api/search')) {
-        const q = parseQueryParam(req.url, 'q').trim();
-        if (!q) {
-          return {
-            statusCode: 200,
-            headers: jsonHeaders,
-            body: JSON.stringify({ results: [] }),
-          };
-        }
+      });
+      this.nativeEmitter.addListener('IceRemoteAction', (ev: { body?: string }) => {
         try {
-          const disabled = useIceStore.getState().disabledSources;
-          const res = await searchAllSources(q, disabled);
-          this.lastPhoneSearchGroups = res.groups || [];
-          const results = this.lastPhoneSearchGroups.slice(0, 36).map((g, idx) => ({
-            index: idx,
-            title: g.title,
-            year: g.year || '',
-            poster: fastPoster(g.poster),
-            sourceCount: g.variants.length,
-            epCount: g.variants[0]?.episodes?.length || 0,
-          }));
-          return {
-            statusCode: 200,
-            headers: jsonHeaders,
-            body: JSON.stringify({ results }),
-          };
-        } catch (e: any) {
-          return {
-            statusCode: 200,
-            headers: jsonHeaders,
-            body: JSON.stringify({ results: [], error: String(e?.message || e) }),
-          };
-        }
-      }
-
-      if (req.method === 'GET' && req.url.startsWith('/api/mine')) {
-        const st = useIceStore.getState();
-        const records = Object.entries(st.records || {})
-          .sort((a, b) => (b[1].save_time || 0) - (a[1].save_time || 0))
-          .slice(0, 24)
-          .map(([key, r]) => ({
-            key,
-            title: r.title,
-            poster: fastPoster(r.poster),
-            epIndex: r.index ?? 0,
-            pct: r.duration ? Math.min(100, Math.round(((r.time || 0) / r.duration) * 100)) : 0,
-          }));
-        const favorites = Object.entries(st.favorites || {})
-          .sort((a, b) => (b[1].save_time || 0) - (a[1].save_time || 0))
-          .slice(0, 24)
-          .map(([key, f]) => ({
-            key,
-            title: f.title,
-            poster: fastPoster(f.poster),
-            sourceName: f.source_name || '',
-          }));
-        return {
-          statusCode: 200,
-          headers: jsonHeaders,
-          body: JSON.stringify({ records, favorites }),
-        };
-      }
-
-      if (req.method === 'POST' && req.url === '/action') {
-        try {
-          const action = JSON.parse(req.body || '{}') as RemoteAction;
+          const action = JSON.parse(ev?.body || '{}') as RemoteAction;
           if (action && action.type) {
             this.listeners.forEach((fn) => fn(action));
           }
+        } catch {
+          // ignore invalid json
+        }
+      });
+      this.nativeEmitter.addListener('IceRemoteApiRequest', async (ev: { reqId: string; url: string }) => {
+        try {
+          const body = await this.handleApiRequest(ev.url || '');
+          this.nativeServer.resolveApiRequest(ev.reqId, body);
+        } catch (e: any) {
+          this.nativeServer.resolveApiRequest(
+            ev.reqId,
+            JSON.stringify({ error: String(e?.message || e), items: [], results: [] }),
+          );
+        }
+      });
+    } else {
+      this.server.setRequestHandler(async (req) => {
+        const jsonHeaders: Record<string, string> = {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+        };
+
+        if (req.method === 'GET' && (req.url === '/' || req.url.startsWith('/?'))) {
+          this.connectListeners.forEach((fn) => fn());
+          return {
+            statusCode: 200,
+            headers: {
+              'Content-Type': 'text/html; charset=utf-8',
+              'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+              Pragma: 'no-cache',
+              Expires: '0',
+            } as Record<string, string>,
+            body: getIceRemoteHTML(),
+          };
+        }
+
+        if (req.method === 'GET' && (req.url === '/api/ping' || req.url.startsWith('/api/ping?'))) {
           return {
             statusCode: 200,
             headers: jsonHeaders,
-            body: JSON.stringify({ ok: true }),
-          };
-        } catch {
-          return {
-            statusCode: 400,
-            headers: jsonHeaders,
-            body: JSON.stringify({ error: 'Invalid JSON' }),
+            body: JSON.stringify({
+              ok: true,
+              app: 'IceTV-TV',
+              version: CURRENT_APP_VERSION,
+              page: this.state.page,
+            }),
           };
         }
-      }
 
-      return {
-        statusCode: 404,
-        headers: { 'Content-Type': 'text/plain' },
-        body: 'Not Found',
-      };
+        if (req.method === 'GET' && (req.url === '/state' || req.url.startsWith('/state?'))) {
+          return {
+            statusCode: 200,
+            headers: jsonHeaders,
+            body: this.serializeLiteState(),
+          };
+        }
+
+        if (req.method === 'GET' && req.url.startsWith('/api/live-channels')) {
+          return {
+            statusCode: 200,
+            headers: jsonHeaders,
+            body: this.serializeLiveChannels(),
+          };
+        }
+
+        if (
+          req.method === 'GET' &&
+          (req.url.startsWith('/api/browse') ||
+            req.url.startsWith('/api/search') ||
+            req.url.startsWith('/api/mine'))
+        ) {
+          const body = await this.handleApiRequest(req.url);
+          return {
+            statusCode: 200,
+            headers: jsonHeaders,
+            body,
+          };
+        }
+
+        if (req.method === 'POST' && req.url === '/action') {
+          try {
+            const action = JSON.parse(req.body || '{}') as RemoteAction;
+            if (action && action.type) {
+              this.listeners.forEach((fn) => fn(action));
+            }
+            return {
+              statusCode: 200,
+              headers: jsonHeaders,
+              body: JSON.stringify({ ok: true }),
+            };
+          } catch {
+            return {
+              statusCode: 400,
+              headers: jsonHeaders,
+              body: JSON.stringify({ error: 'Invalid JSON' }),
+            };
+          }
+        }
+
+        return {
+          statusCode: 404,
+          headers: { 'Content-Type': 'text/plain' },
+          body: 'Not Found',
+        };
+      });
+    }
+  }
+
+  private serializeLiteState(): string {
+    const { channels: _omitted, ...liveLite } = this.state.live;
+    return JSON.stringify({
+      ...this.state,
+      live: {
+        ...liveLite,
+        channelCount: this.state.live.channels.length,
+        channelsVersion: this.state.live.channelsVersion || 0,
+      },
     });
+  }
+
+  private serializeLiveChannels(): string {
+    return JSON.stringify({
+      version: this.state.live.channelsVersion || 0,
+      channels: this.state.live.channels || [],
+    });
+  }
+
+  private pushNativeState() {
+    if (!this.nativeServer) return;
+    if (this.nativeSyncTimer) return;
+    this.nativeSyncTimer = setTimeout(() => {
+      this.nativeSyncTimer = null;
+      try {
+        this.nativeServer.updateStateJson(this.serializeLiteState());
+      } catch {
+        // ignore
+      }
+    }, 80);
+  }
+
+  private async handleApiRequest(url: string): Promise<string> {
+    if (url.startsWith('/api/browse')) {
+      const cat = parseQueryParam(url, 'cat') || 'home';
+      const primary = parseQueryParam(url, 'primary');
+      const secondary = parseQueryParam(url, 'secondary');
+      const weekday = parseQueryParam(url, 'weekday');
+      const classId = parseQueryParam(url, 'classId');
+      const page = Math.max(1, parseInt(parseQueryParam(url, 'page') || '1', 10) || 1);
+      const data = await this.handleBrowse({ cat, primary, secondary, weekday, classId, page });
+      return JSON.stringify(data);
+    }
+
+    if (url.startsWith('/api/search')) {
+      const q = parseQueryParam(url, 'q').trim();
+      if (!q) return JSON.stringify({ results: [] });
+      try {
+        const disabled = useIceStore.getState().disabledSources;
+        const res = await searchAllSources(q, disabled);
+        this.lastPhoneSearchGroups = res.groups || [];
+        const results = this.lastPhoneSearchGroups.slice(0, 36).map((g, idx) => ({
+          index: idx,
+          title: g.title,
+          year: g.year || '',
+          poster: fastPoster(g.poster),
+          sourceCount: g.variants.length,
+          epCount: g.variants[0]?.episodes?.length || 0,
+        }));
+        return JSON.stringify({ results });
+      } catch (e: any) {
+        return JSON.stringify({ results: [], error: String(e?.message || e) });
+      }
+    }
+
+    if (url.startsWith('/api/mine')) {
+      const st = useIceStore.getState();
+      const records = Object.entries(st.records || {})
+        .sort((a, b) => (b[1].save_time || 0) - (a[1].save_time || 0))
+        .slice(0, 24)
+        .map(([key, r]) => ({
+          key,
+          title: r.title,
+          poster: fastPoster(r.poster),
+          epIndex: r.index ?? 0,
+          pct: r.duration ? Math.min(100, Math.round(((r.time || 0) / r.duration) * 100)) : 0,
+        }));
+      const favorites = Object.entries(st.favorites || {})
+        .sort((a, b) => (b[1].save_time || 0) - (a[1].save_time || 0))
+        .slice(0, 24)
+        .map(([key, f]) => ({
+          key,
+          title: f.title,
+          poster: fastPoster(f.poster),
+          sourceName: f.source_name || '',
+        }));
+      return JSON.stringify({ records, favorites });
+    }
+
+    return JSON.stringify({ error: 'Not Found' });
   }
 
   private async handleBrowse(params: {
@@ -663,11 +710,13 @@ class IceRemoteService {
 
   setPage(page: RemoteSyncState['page']) {
     this.state.page = page;
+    this.pushNativeState();
   }
 
   setVolumeState(volume: number, muted?: boolean) {
     this.state.volume = Math.max(0, Math.min(100, Math.round(volume)));
     if (muted !== undefined) this.state.muted = muted;
+    this.pushNativeState();
   }
 
   updateLiveState(patch: Partial<RemoteLiveState>) {
@@ -677,18 +726,29 @@ class IceRemoteService {
       next.channelsVersion = (this.state.live.channelsVersion || 0) + 1;
     }
     this.state.live = next;
+    if (patch.channels !== undefined && this.nativeServer) {
+      try {
+        this.nativeServer.updateLiveChannelsJson(this.serializeLiveChannels());
+      } catch {
+        // ignore
+      }
+    }
+    this.pushNativeState();
   }
 
   updatePlayerState(patch: Partial<RemotePlayerState>) {
     this.state.player = { ...this.state.player, ...patch };
+    this.pushNativeState();
   }
 
   updateSearchState(patch: Partial<RemoteSearchState>) {
     this.state.search = { ...this.state.search, ...patch };
+    this.pushNativeState();
   }
 
   updateOtaState(patch: Partial<RemoteUpdateState>) {
     this.state.update = { ...this.state.update, ...patch };
+    this.pushNativeState();
   }
 
   getState(): RemoteSyncState {
@@ -703,6 +763,16 @@ class IceRemoteService {
   }
 
   async ensureStarted(): Promise<string> {
+    if (this.nativeServer) {
+      const base = await this.nativeServer.startServer(
+        12346,
+        CURRENT_APP_VERSION,
+        getIceRemoteHTML(),
+        this.serializeLiteState(),
+      );
+      this.serverUrl = base;
+      return `${base}/?v=${CURRENT_APP_VERSION}`;
+    }
     if (this.server.getIsRunning() && this.serverUrl) {
       return `${this.serverUrl}/?v=${CURRENT_APP_VERSION}`;
     }
