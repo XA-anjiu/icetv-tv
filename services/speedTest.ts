@@ -68,7 +68,10 @@ export async function probeStreamSpeed(
       if (!res.ok && res.status !== 206) {
         return { ok: false, latencyMs: 99999, status: res.status };
       }
-      await res.arrayBuffer().catch(() => null);
+      const buf = await res.arrayBuffer();
+      if (!buf || buf.byteLength === 0) {
+        return { ok: false, latencyMs: 99999, status: res.status };
+      }
       return { ok: true, latencyMs: Math.max(1, Date.now() - start), status: res.status };
     }
 
@@ -115,7 +118,10 @@ export async function probeStreamSpeed(
       // Actually pull response bytes (capped by Range 64KB) so stalled segment CDNs get caught
       const cl = parseInt(segRes.headers.get('content-length') || '0', 10);
       if (segRes.status === 206 || (cl > 0 && cl <= 256 * 1024)) {
-        await segRes.arrayBuffer().catch(() => null);
+        const segBuf = await segRes.arrayBuffer();
+        if (!segBuf || segBuf.byteLength === 0) {
+          return { ok: false, latencyMs: 99999, status: segRes.status };
+        }
       }
     }
 

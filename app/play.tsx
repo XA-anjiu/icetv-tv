@@ -168,7 +168,8 @@ export default function PlayScreen() {
     if (activeVariant) {
       setVariant(activeVariant);
       setAvailableSources(activeGroup?.variants || [activeVariant]);
-      setEpIndex(activeEpisodeIndex || 0);
+      const maxIdx = Math.max(0, (activeVariant.episodes?.length || 1) - 1);
+      setEpIndex(Math.max(0, Math.min(activeEpisodeIndex || 0, maxIdx)));
       pickedInitialRef.current = !!activeVariant.episodes?.length;
       setErrorMsg('');
     } else if (playIntent?.title) {
@@ -362,7 +363,7 @@ export default function PlayScreen() {
     }, 14000);
 
     return () => clearTimeout(watchdog);
-  }, [currentUrl, retryTick]);
+  }, [currentUrl, retryTick, isScreenFocused, appActive]);
 
   const persistProgressRef = useRef(persistProgress);
   persistProgressRef.current = persistProgress;
@@ -556,8 +557,10 @@ export default function PlayScreen() {
     }
 
     if (status.didJustFinish && epIndex + 1 < eps.length) {
-      setEpIndex((i) => i + 1);
-      Toast.show({ type: 'info', text1: `自动播放第 ${epIndex + 2} 集`, visibilityTime: 2000 });
+      persistProgress(posRef.current / 1000, durRef.current / 1000);
+      const nextEpNum = epIndex + 2;
+      setEpIndex((i) => Math.min(Math.max(0, eps.length - 1), i + 1));
+      Toast.show({ type: 'info', text1: `自动播放第 ${nextEpNum} 集`, visibilityTime: 2000 });
     }
   };
 
@@ -660,11 +663,11 @@ export default function PlayScreen() {
   // Auto speed-test once per title when multiple sources are ready
   useEffect(() => {
     if (sourceSearching || availableSources.length < 2) return;
-    const key = `${displayTitle}:${availableSources.length > 0 ? 1 : 0}`;
+    const key = recordKey || `${displayTitle}:${playIntent?.year || ''}`;
     if (autoTestedKeyRef.current === key) return;
     autoTestedKeyRef.current = key;
     runSourceSpeedTest(true);
-  }, [sourceSearching, availableSources.length, displayTitle, runSourceSpeedTest]);
+  }, [sourceSearching, availableSources.length, recordKey, displayTitle, playIntent?.year, runSourceSpeedTest]);
 
   // Listen to phone Wi-Fi remote player controls (subscribe ONCE per mount using ref to prevent 4Hz churn!)
   const remotePlayerHandlerRef = useRef<(action: any) => void>(() => {});
@@ -681,7 +684,9 @@ export default function PlayScreen() {
         seekBy(SEEK_STEP_MS);
         break;
       case 'seekTo': {
-        const rawTarget = Math.max(0, Number(action.value || 0) * 1000);
+        const secNum = Number(action.value);
+        if (!Number.isFinite(secNum) || secNum < 0) break;
+        const rawTarget = Math.max(0, secNum * 1000);
         const targetMs = durRef.current > 0 ? Math.min(durRef.current, rawTarget) : rawTarget;
         videoRef.current?.setPositionAsync(targetMs).catch(() => {});
         posRef.current = targetMs;

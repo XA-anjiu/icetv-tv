@@ -133,6 +133,8 @@ export default function SearchScreen() {
   const appendChar = (ch: string) => setDraft((prev) => prev + ch);
   const backspace = () => setDraft((prev) => prev.slice(0, -1));
   const clearAll = () => {
+    runIdRef.current += 1;
+    setLoading(false);
     setDraft('');
     setQuery('');
     setResult(null);

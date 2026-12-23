@@ -877,7 +877,7 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
       var filtered = q ? list.filter(function(c){ return c.name.toLowerCase().indexOf(q) >= 0; }) : list;
       var box = document.getElementById('liveChannelList');
       if (!filtered.length) {
-        box.innerHTML = '<div class="muted">' + (S.live.loading ? '正在加载频道…' : (S.live.errorText || '暂无频道，请点上方「打开直播页」')) + '</div>';
+        box.innerHTML = '<div class="muted">' + (S.live.loading ? '正在加载频道…' : esc(S.live.errorText || '暂无频道，请点上方「打开直播页」')) + '</div>';
         return;
       }
       box.innerHTML = filtered.map(function(c){

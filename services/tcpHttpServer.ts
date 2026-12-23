@@ -44,6 +44,8 @@ class TCPHttpServer {
   private server: TcpSocket.Server | null = null;
   private isRunning = false;
   private requestHandler: RequestHandler | null = null;
+  private restartTimer: ReturnType<typeof setTimeout> | null = null;
+  private netUnsub: (() => void) | null = null;
 
   private parseHttpRequest(data: string): HttpRequest | null {
     try {
@@ -92,9 +94,6 @@ class TCPHttpServer {
     const headers: Record<string, string> = {
       'Content-Length': String(utf8ByteLength(body)),
       Connection: 'close',
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type',
       ...response.headers,
     };
 
@@ -225,13 +224,20 @@ class TCPHttpServer {
 
         this.server.listen({ port: PORT, host: '0.0.0.0' }, () => {
           this.isRunning = true;
+          this.watchNetworkRecovery();
           resolve(`http://${ipAddress}:${PORT}`);
         });
 
         this.server.on('error', (error: Error) => {
           logger.info('[TCPHttpServer] Server error:', error);
           this.isRunning = false;
+          this.scheduleRestart();
           reject(error);
+        });
+
+        this.server.on('close', () => {
+          this.isRunning = false;
+          this.scheduleRestart();
         });
       } catch (error) {
         reject(error);
@@ -239,7 +245,35 @@ class TCPHttpServer {
     });
   }
 
+  private scheduleRestart() {
+    if (this.restartTimer) return;
+    this.restartTimer = setTimeout(() => {
+      this.restartTimer = null;
+      if (!this.isRunning) {
+        this.start().catch(() => {});
+      }
+    }, 2500);
+  }
+
+  private watchNetworkRecovery() {
+    if (this.netUnsub) return;
+    this.netUnsub = NetInfo.addEventListener((state) => {
+      const ip = (state.details as any)?.ipAddress;
+      if (state.isConnected && ip && !this.isRunning) {
+        this.start().catch(() => {});
+      }
+    });
+  }
+
   public stop() {
+    if (this.restartTimer) {
+      clearTimeout(this.restartTimer);
+      this.restartTimer = null;
+    }
+    if (this.netUnsub) {
+      this.netUnsub();
+      this.netUnsub = null;
+    }
     if (this.server && this.isRunning) {
       this.server.close();
       this.server = null;

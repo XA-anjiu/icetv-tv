@@ -284,6 +284,19 @@ class IceRemoteService {
         };
       }
 
+      if (req.method === 'GET' && (req.url === '/api/ping' || req.url.startsWith('/api/ping?'))) {
+        return {
+          statusCode: 200,
+          headers: jsonHeaders,
+          body: JSON.stringify({
+            ok: true,
+            app: 'IceTV-TV',
+            version: CURRENT_APP_VERSION,
+            page: this.state.page,
+          }),
+        };
+      }
+
       if (req.method === 'GET' && (req.url === '/state' || req.url.startsWith('/state?'))) {
         // Lightweight /state payload: omit heavy live.channels array (fetched separately only on change)
         const { channels: _omitted, ...liveLite } = this.state.live;

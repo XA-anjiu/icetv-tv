@@ -179,10 +179,11 @@ export default function LiveScreen() {
 
   const canPlayLive = isScreenFocused && appActive;
   const currentLine = currentGroup?.lines[lineIndex] || currentGroup?.lines[0] || null;
-  const initDoneRef = useRef(false);
+  const loadRunIdRef = useRef(0);
   const channelListRef = useRef<FlatList<LiveChannelGroup>>(null);
 
   const loadSourceChannels = useCallback(async (src: LiveSourceItem): Promise<boolean> => {
+    const runId = ++loadRunIdRef.current;
     setCurrentSource(src);
     setLoadingChannels(true);
     setErrorText('');
@@ -210,6 +211,7 @@ export default function LiveScreen() {
           group: c.group || '未分组',
         }));
       }
+      if (loadRunIdRef.current !== runId) return false;
 
       const grouped = groupLinesByChannel(rawLines);
       setChannels(grouped);
@@ -220,29 +222,33 @@ export default function LiveScreen() {
         return true;
       } else {
         setCurrentGroup(null);
+        setIsVideoLoading(false);
         setErrorText('该直播源没有解析到频道');
         return false;
       }
     } catch (e: any) {
+      if (loadRunIdRef.current !== runId) return false;
       setErrorText(String(e?.message || e));
       setChannels([]);
+      setCurrentGroup(null);
+      setIsVideoLoading(false);
       return false;
     } finally {
-      setLoadingChannels(false);
+      if (loadRunIdRef.current === runId) {
+        setLoadingChannels(false);
+      }
     }
   }, []);
 
-  // Initialize live sources: IceTV server sources (if logged in) + Local M3U
-  // Auto-fallback to next available source if first source fails or returns 0 channels
+  // Initialize live sources whenever login state or saved M3U changes (with alive guard)
   useEffect(() => {
-    if (initDoneRef.current) return;
-    initDoneRef.current = true;
-
+    let alive = true;
     (async () => {
       const list: LiveSourceItem[] = [];
       if (auth.loggedIn) {
         try {
           const r = await icetvClient.liveSources();
+          if (!alive) return;
           for (const s of r.data || []) {
             list.push({
               key: s.key,
@@ -255,6 +261,7 @@ export default function LiveScreen() {
           // IceTV live may be disabled; seamlessly fall back to local M3U
         }
       }
+      if (!alive) return;
       list.push({
         key: 'local-m3u',
         name: '国内镜像 M3U 直播源',
@@ -263,10 +270,14 @@ export default function LiveScreen() {
       });
       setSources(list);
       for (const src of list) {
+        if (!alive) return;
         const ok = await loadSourceChannels(src);
         if (ok) break;
       }
     })();
+    return () => {
+      alive = false;
+    };
   }, [auth.loggedIn, savedLiveUrl, loadSourceChannels]);
 
   // Fetch EPG when using IceTV source

@@ -97,7 +97,9 @@ export const IceHero = memo(function IceHero({ items, loggedIn, onPlayItem, onSe
     );
   }
 
-  const it = items[idx];
+  const safeIdx = Math.max(0, Math.min(idx, items.length - 1));
+  const it = items[safeIdx];
+  if (!it) return null;
   const sub = subjects[it.id];
   const metaParts = [
     it.year,

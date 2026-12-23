@@ -77,15 +77,21 @@ export default function ChannelScreen() {
     if (isSource) {
       setPrimary(title);
       if (!auth.loggedIn) return;
+      let alive = true;
       icetvClient
         .serverConfig()
         .then((c) => {
+          if (!alive) return;
           const cats = (c.CustomCategories || []).filter((x) => x.name === title);
           setCustomCats(cats);
           setSecondary(cats[0]?.query || '');
         })
-        .catch((e: any) => setError(String(e?.message || e)));
-      return;
+        .catch((e: any) => {
+          if (alive) setError(String(e?.message || e));
+        });
+      return () => {
+        alive = false;
+      };
     }
     setCustomCats([]);
     if (type === 'movie') {
