@@ -84,6 +84,8 @@ export interface RemoteLiveState {
   errorText: string;
   speedTesting?: boolean;
   lineSpeeds?: Array<{ index: number; ok: boolean; latencyMs: number }>;
+  channelCount?: number;
+  channelsVersion?: number;
   channels: Array<{ groupKey: string; name: string; lineCount: number }>;
 }
 
@@ -277,10 +279,31 @@ class IceRemoteService {
       }
 
       if (req.method === 'GET' && (req.url === '/state' || req.url.startsWith('/state?'))) {
+        // Lightweight /state payload: omit heavy live.channels array (fetched separately only on change)
+        const { channels: _omitted, ...liveLite } = this.state.live;
+        const liteState = {
+          ...this.state,
+          live: {
+            ...liveLite,
+            channelCount: this.state.live.channels.length,
+            channelsVersion: this.state.live.channelsVersion || 0,
+          },
+        };
         return {
           statusCode: 200,
           headers: jsonHeaders,
-          body: JSON.stringify(this.state),
+          body: JSON.stringify(liteState),
+        };
+      }
+
+      if (req.method === 'GET' && req.url.startsWith('/api/live-channels')) {
+        return {
+          statusCode: 200,
+          headers: jsonHeaders,
+          body: JSON.stringify({
+            version: this.state.live.channelsVersion || 0,
+            channels: this.state.live.channels || [],
+          }),
         };
       }
 
@@ -624,7 +647,12 @@ class IceRemoteService {
   }
 
   updateLiveState(patch: Partial<RemoteLiveState>) {
-    this.state.live = { ...this.state.live, ...patch };
+    const next = { ...this.state.live, ...patch };
+    if (patch.channels !== undefined) {
+      next.channelCount = patch.channels.length;
+      next.channelsVersion = (this.state.live.channelsVersion || 0) + 1;
+    }
+    this.state.live = next;
   }
 
   updatePlayerState(patch: Partial<RemotePlayerState>) {

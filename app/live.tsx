@@ -659,16 +659,15 @@ export default function LiveScreen() {
     </View>
   );
 
-  if (fullscreen) {
-    return <View style={styles.fullscreenRoot}>{playerView}</View>;
-  }
-
+  // Keep <Video> mounted in the exact same React tree position across fullscreen toggles
+  // so toggling fullscreen never reconnects/restarts the live stream
   return (
-    <View style={styles.screen}>
-      <IceTopNav activeKey="live" />
+    <View style={[styles.screen, fullscreen && styles.fullscreenRoot]}>
+      {!fullscreen && <IceTopNav activeKey="live" />}
 
-      <View style={styles.pageWrap}>
+      <View style={[styles.pageWrap, fullscreen && { paddingHorizontal: 0, paddingTop: 0, paddingBottom: 0 }]}>
         {/* IceTV Live Heading Bar */}
+        {!fullscreen && (
         <View style={styles.headingWrap}>
           <View style={styles.headingRow}>
             <Text style={styles.headingTitle} numberOfLines={1}>
@@ -784,12 +783,13 @@ export default function LiveScreen() {
             {errorText ? `提示：${errorText}` : programSummary}
           </Text>
         </View>
+        )}
 
         {/* Two-column Split: Left Player + Right IceTV LiveChannelSidebar */}
-        <View style={styles.splitRow}>
+        <View style={[styles.splitRow, fullscreen && { gap: 0 }]}>
           <View style={styles.leftCol}>{playerView}</View>
 
-          {!panelCollapsed && (
+          {!fullscreen && !panelCollapsed && (
             <View style={styles.rightPanel}>
               {/* PlayerPanelTabBar: 频道 / 节目单 / 直播源 */}
               <View style={styles.tabBar}>

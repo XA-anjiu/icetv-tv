@@ -378,9 +378,14 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
     };
     var epReverse = false;
     var seeking = false;
+    var seekLockUntil = 0;
+    var liveChannelsCache = [];
+    var fetchedLiveVer = -1;
     var lastLiveSig = '';
     var lastEpSig = '';
     var lastSrcSig = '';
+    var pollTimer = null;
+    var pollInFlight = false;
 
     function esc(s) {
       return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
@@ -415,7 +420,7 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
-      }).then(function() { if (label) showToast(label); setTimeout(poll, 300); })
+      }).then(function() { if (label) showToast(label); schedulePoll(260); })
         .catch(function() { showToast('发送失败，请检查 Wi-Fi'); });
     }
     function sendNav(route, channelType) { post({ type: 'nav', route: route, channelType: channelType }, '已切换电视页面'); }
@@ -741,7 +746,12 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
       if (S) renderPlayer(S.player || {});
     }
     function onSeekInput(v) { seeking = true; document.getElementById('playPos').textContent = fmt(Number(v)); }
-    function onSeekCommit(v) { seeking = false; sendPlayer('seekTo', Number(v)); }
+    function onSeekCommit(v) {
+      seeking = false;
+      seekLockUntil = Date.now() + 2200;
+      document.getElementById('playPos').textContent = fmt(Number(v));
+      sendPlayer('seekTo', Number(v));
+    }
 
     function renderPlayer(pl) {
       document.getElementById('playTitle').textContent = pl.title || '当前未在播放影片';
@@ -751,7 +761,7 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
       document.getElementById('playEpBadge').textContent = pl.epCount > 0 ? ('第 ' + (pl.epIndex + 1) + ' / ' + pl.epCount + ' 集') : '--';
       document.getElementById('playPauseBtn').textContent = pl.isPlaying ? '⏸ 暂停' : '▶ 播放';
       document.getElementById('favBtn').textContent = pl.isFav ? '♥ 已收藏' : '♡ 收藏';
-      if (!seeking) {
+      if (!seeking && Date.now() > seekLockUntil) {
         var sl = document.getElementById('seekSlider');
         sl.max = Math.max(1, Math.floor(pl.durationSec || 0));
         sl.value = Math.min(Number(sl.max), Math.floor(pl.positionSec || 0));
@@ -811,7 +821,7 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
     function renderLiveChannels() {
       if (!S || !S.live) return;
       var q = (document.getElementById('liveFilter').value || '').trim().toLowerCase();
-      var list = S.live.channels || [];
+      var list = liveChannelsCache || [];
       var filtered = q ? list.filter(function(c){ return c.name.toLowerCase().indexOf(q) >= 0; }) : list;
       var box = document.getElementById('liveChannelList');
       if (!filtered.length) {
@@ -826,6 +836,18 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
           + (act ? '<span class="badge">播放中</span>' : '')
           + '</button>';
       }).join('');
+    }
+
+    function fetchLiveChannelsIfNeeded(ver) {
+      if (ver === fetchedLiveVer) return;
+      fetchedLiveVer = ver;
+      fetch('/api/live-channels?_t=' + Date.now())
+        .then(function(r){ return r.json(); })
+        .then(function(d){
+          liveChannelsCache = d.channels || [];
+          renderLiveChannels();
+        })
+        .catch(function(){ fetchedLiveVer = -1; });
     }
 
     function updateMiniBar() {
@@ -853,7 +875,10 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
       var lv = S.live || {};
       document.getElementById('liveNowTitle').textContent = lv.currentChannelName ? ('正在看：' + lv.currentChannelName) : '电视直播';
       document.getElementById('liveSourceSub').textContent = lv.sourceName ? ('当前直播源：' + lv.sourceName) : '点上方「打开直播页」同步频道';
-      document.getElementById('liveCountBadge').textContent = (lv.channels ? lv.channels.length : 0) + ' 台';
+      document.getElementById('liveCountBadge').textContent = (lv.channelCount || 0) + ' 台';
+      if ((lv.channelCount || 0) > 0 && (lv.channelsVersion || 0) !== fetchedLiveVer) {
+        fetchLiveChannelsIfNeeded(lv.channelsVersion || 0);
+      }
       document.getElementById('liveSourcesWrap').innerHTML = (lv.sources || []).map(function(src){
         return '<button class="chip chip-sm' + (src.key === lv.sourceKey ? ' active' : '') + '" onclick="sendLive(\\'selectSource\\',' + JSON.stringify(src.key).replace(/"/g,'&quot;') + ')">' + esc(src.name) + '</button>';
       }).join('');
@@ -873,7 +898,7 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
         }
       }
       document.getElementById('liveLinesWrap').innerHTML = lHtml;
-      var liveSig = lv.sourceKey + '|' + lv.currentGroupKey + '|' + (lv.channels ? lv.channels.length : 0) + '|' + lv.loading + '|' + lv.errorText;
+      var liveSig = lv.sourceKey + '|' + lv.currentGroupKey + '|' + (lv.channelCount || 0) + '|' + lv.loading + '|' + lv.errorText;
       if (liveSig !== lastLiveSig) {
         lastLiveSig = liveSig;
         renderLiveChannels();
@@ -903,20 +928,41 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
       }
     }
 
-    function poll() {
-      fetch('/state').then(function(r){ return r.json(); }).then(function(data){
-        S = data;
-        renderState();
-      }).catch(function(){
-        var pill = document.getElementById('connPill');
-        pill.textContent = '连接断开';
-        pill.classList.add('offline');
-      });
+    function schedulePoll(ms) {
+      clearTimeout(pollTimer);
+      if (document.hidden) return;
+      pollTimer = setTimeout(poll, ms);
     }
+
+    function poll() {
+      if (document.hidden || pollInFlight) return;
+      pollInFlight = true;
+      var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      var abortTimer = ctrl ? setTimeout(function(){ ctrl.abort(); }, 3000) : null;
+      fetch('/state', ctrl ? { signal: ctrl.signal } : undefined)
+        .then(function(r){ return r.json(); })
+        .then(function(data){
+          S = data;
+          renderState();
+        })
+        .catch(function(){
+          var pill = document.getElementById('connPill');
+          pill.textContent = '连接断开';
+          pill.classList.add('offline');
+        })
+        .finally(function(){
+          if (abortTimer) clearTimeout(abortTimer);
+          pollInFlight = false;
+          schedulePoll(1800);
+        });
+    }
+
+    document.addEventListener('visibilitychange', function(){
+      if (!document.hidden) poll();
+    });
 
     selectChannel('home');
     poll();
-    setInterval(poll, 1400);
   </script>
 </body>
 </html>`;

@@ -128,6 +128,21 @@ class TCPHttpServer {
         this.server = TcpSocket.createServer((socket: TcpSocket.Socket) => {
           let requestData = '';
           let handled = false;
+          let closed = false;
+
+          const cleanupSocket = () => {
+            if (closed) return;
+            closed = true;
+            clearTimeout(idleTimer);
+            try {
+              socket.destroy();
+            } catch {
+              // ignore
+            }
+          };
+
+          // Prevent zombie half-open sockets from piling up over long TV sessions
+          const idleTimer = setTimeout(cleanupSocket, 5000);
 
           const sendAndClose = (res: HttpResponse) => {
             try {
@@ -139,14 +154,11 @@ class TCPHttpServer {
                   } catch {
                     // ignore
                   }
+                  setTimeout(cleanupSocket, 80);
                 }, 40);
               });
             } catch {
-              try {
-                socket.end();
-              } catch {
-                // ignore
-              }
+              cleanupSocket();
             }
           };
 
@@ -202,8 +214,12 @@ class TCPHttpServer {
             }
           });
 
-          socket.on('error', (error: Error) => {
-            logger.info('[TCPHttpServer] Socket error:', error);
+          socket.on('error', () => {
+            cleanupSocket();
+          });
+          socket.on('close', () => {
+            clearTimeout(idleTimer);
+            closed = true;
           });
         });
 

@@ -133,6 +133,8 @@ export default function PlayScreen() {
   const failedSourcesRef = useRef<Set<string>>(new Set());
   const autoFallbackCountRef = useRef(0);
   const loadedCurrentUrlRef = useRef(false);
+  const lastUiSecRef = useRef(-1);
+  const lastUiDurSecRef = useRef(-1);
   const availableSourcesRef = useRef<SearchResult[]>(availableSources);
   availableSourcesRef.current = availableSources;
   const variantRef = useRef<SearchResult | null>(variant);
@@ -413,10 +415,12 @@ export default function PlayScreen() {
   }, [isPlaying]);
 
   const seekBy = useCallback(async (deltaMs: number) => {
-    const target = Math.max(0, Math.min(durRef.current || 0, posRef.current + deltaMs));
+    const rawTarget = Math.max(0, posRef.current + deltaMs);
+    const target = durRef.current > 0 ? Math.min(durRef.current, rawTarget) : rawTarget;
     try {
       await videoRef.current?.setPositionAsync(target);
       posRef.current = target;
+      lastUiSecRef.current = Math.floor(target / 1000);
       setPositionMs(target);
       setSeekHint(`${deltaMs > 0 ? '+' : ''}${Math.round(deltaMs / 1000)}s · ${formatTime(target)}`);
       if (seekHintTimerRef.current) clearTimeout(seekHintTimerRef.current);
@@ -491,14 +495,25 @@ export default function PlayScreen() {
 
   const handleStatusUpdate = (status: AVPlaybackStatus) => {
     if (!status.isLoaded) return;
-    setIsPlaying(status.isPlaying);
+    setIsPlaying((prev) => (prev === status.isPlaying ? prev : status.isPlaying));
     // ExoPlayer keeps status.isBuffering=true while pre-fetching HLS segments even during smooth playback!
     // Only show buffering overlay when playback is actually stalled (!isPlaying).
-    setIsBuffering(!status.isPlaying && Boolean(status.isBuffering));
+    const nextBuf = !status.isPlaying && Boolean(status.isBuffering);
+    setIsBuffering((prev) => (prev === nextBuf ? prev : nextBuf));
     posRef.current = status.positionMillis || 0;
     durRef.current = status.durationMillis || 0;
-    setPositionMs(posRef.current);
-    setDurationMs(durRef.current);
+
+    // Throttle UI re-renders to 1Hz (once per whole second) instead of 4Hz to keep Android TV JS thread snappy
+    const sec = Math.floor(posRef.current / 1000);
+    const durSec = Math.floor(durRef.current / 1000);
+    if (sec !== lastUiSecRef.current) {
+      lastUiSecRef.current = sec;
+      setPositionMs(posRef.current);
+    }
+    if (durSec !== lastUiDurSecRef.current) {
+      lastUiDurSecRef.current = durSec;
+      setDurationMs(durRef.current);
+    }
 
     const now = Date.now();
     if (now - lastSaveRef.current > 5000 && posRef.current > 0) {
@@ -617,65 +632,70 @@ export default function PlayScreen() {
     runSourceSpeedTest(true);
   }, [sourceSearching, availableSources.length, displayTitle, runSourceSpeedTest]);
 
-  // Listen to phone Wi-Fi remote player controls
-  useEffect(() => {
-    return iceRemoteService.subscribe((action) => {
-      if (action.type !== 'player') return;
-      switch (action.cmd) {
-        case 'togglePlay':
-          togglePlayPause();
-          break;
-        case 'seekBack':
-          seekBy(-SEEK_STEP_MS);
-          break;
-        case 'seekForward':
-          seekBy(SEEK_STEP_MS);
-          break;
-        case 'seekTo': {
-          const targetMs = Math.max(0, Math.min(durRef.current || 0, Number(action.value || 0) * 1000));
-          videoRef.current?.setPositionAsync(targetMs).catch(() => {});
-          posRef.current = targetMs;
-          setPositionMs(targetMs);
-          break;
-        }
-        case 'prevEp':
-          setEpIndex((i) => Math.max(0, i - 1));
-          break;
-        case 'nextEp':
-          setEpIndex((i) => Math.min(Math.max(0, eps.length - 1), i + 1));
-          break;
-        case 'selectEp': {
-          const idx = Number(action.value);
-          if (!Number.isNaN(idx) && idx >= 0 && idx < eps.length) {
-            setEpIndex(idx);
-          }
-          break;
-        }
-        case 'selectSource': {
-          const idx = Number(action.value);
-          if (!Number.isNaN(idx) && idx >= 0 && idx < availableSources.length) {
-            switchSource(availableSources[idx]);
-          }
-          break;
-        }
-        case 'setRate': {
-          const targetRate = Number(action.value);
-          const ri = SPEEDS.findIndex((s) => Math.abs(s - targetRate) < 0.05);
-          if (ri >= 0) setRateIndex(ri);
-          break;
-        }
-        case 'toggleFav':
-          handleToggleFav();
-          break;
-        case 'fullscreen':
-          setFullscreen((f) => !f);
-          break;
-        case 'speedTest':
-          runSourceSpeedTest(false);
-          break;
+  // Listen to phone Wi-Fi remote player controls (subscribe ONCE per mount using ref to prevent 4Hz churn!)
+  const remotePlayerHandlerRef = useRef<(action: any) => void>(() => {});
+  remotePlayerHandlerRef.current = (action) => {
+    if (action.type !== 'player') return;
+    switch (action.cmd) {
+      case 'togglePlay':
+        togglePlayPause();
+        break;
+      case 'seekBack':
+        seekBy(-SEEK_STEP_MS);
+        break;
+      case 'seekForward':
+        seekBy(SEEK_STEP_MS);
+        break;
+      case 'seekTo': {
+        const rawTarget = Math.max(0, Number(action.value || 0) * 1000);
+        const targetMs = durRef.current > 0 ? Math.min(durRef.current, rawTarget) : rawTarget;
+        videoRef.current?.setPositionAsync(targetMs).catch(() => {});
+        posRef.current = targetMs;
+        lastUiSecRef.current = Math.floor(targetMs / 1000);
+        setPositionMs(targetMs);
+        break;
       }
-    });
-  });
+      case 'prevEp':
+        setEpIndex((i) => Math.max(0, i - 1));
+        break;
+      case 'nextEp':
+        setEpIndex((i) => Math.min(Math.max(0, eps.length - 1), i + 1));
+        break;
+      case 'selectEp': {
+        const idx = Number(action.value);
+        if (!Number.isNaN(idx) && idx >= 0 && idx < eps.length) {
+          setEpIndex(idx);
+        }
+        break;
+      }
+      case 'selectSource': {
+        const idx = Number(action.value);
+        if (!Number.isNaN(idx) && idx >= 0 && idx < availableSources.length) {
+          switchSource(availableSources[idx]);
+        }
+        break;
+      }
+      case 'setRate': {
+        const targetRate = Number(action.value);
+        const ri = SPEEDS.findIndex((s) => Math.abs(s - targetRate) < 0.05);
+        if (ri >= 0) setRateIndex(ri);
+        break;
+      }
+      case 'toggleFav':
+        handleToggleFav();
+        break;
+      case 'fullscreen':
+        setFullscreen((f) => !f);
+        break;
+      case 'speedTest':
+        runSourceSpeedTest(false);
+        break;
+    }
+  };
+
+  useEffect(() => {
+    return iceRemoteService.subscribe((action) => remotePlayerHandlerRef.current(action));
+  }, []);
 
   // Sync player state to phone companion web UI
   useEffect(() => {
@@ -944,16 +964,15 @@ export default function PlayScreen() {
     </View>
   );
 
-  if (fullscreen) {
-    return <View style={styles.fullscreenRoot}>{playerBox}</View>;
-  }
-
+  // Keep <Video> mounted in the EXACT same React tree position across fullscreen toggles
+  // so entering/exiting fullscreen NEVER unmounts ExoPlayer or restarts playback from 00:00!
   return (
-    <View style={styles.screen}>
-      <IceTopNav activeKey="home" />
+    <View style={[styles.screen, fullscreen && styles.fullscreenRoot]}>
+      {!fullscreen && <IceTopNav activeKey="home" />}
 
-      <View style={styles.pageWrap}>
+      <View style={[styles.pageWrap, fullscreen && { paddingHorizontal: 0, paddingTop: 0, paddingBottom: 0 }]}>
         {/* IceTV PlayerPageLayout Heading Bar */}
+        {!fullscreen && (
         <View style={styles.headingBar}>
           <Pressable
             onPress={() => {
@@ -1020,12 +1039,13 @@ export default function PlayScreen() {
             </Pressable>
           </View>
         </View>
+        )}
 
         {/* Two-column Split: Left Video + Right IceTV EpisodeSelector Panel */}
-        <View style={styles.splitRow}>
+        <View style={[styles.splitRow, fullscreen && { gap: 0 }]}>
           <View style={styles.leftCol}>{playerBox}</View>
 
-          {!panelCollapsed && (
+          {!fullscreen && !panelCollapsed && (
             <View style={styles.rightPanel}>
               {/* PlayerPanelTabBar */}
               <View style={styles.tabBar}>
