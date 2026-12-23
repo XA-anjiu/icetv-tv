@@ -410,6 +410,11 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
     var lastSrcSig = '';
     var pollTimer = null;
     var pollInFlight = false;
+    var browseMem = {};
+    var lastStateJson = '';
+    var lastRateSig = '';
+    var lastLiveSrcSig = '';
+    var lastLiveLinesSig = '';
 
     function esc(s) {
       return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
@@ -426,6 +431,10 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
       el.classList.add('show');
       clearTimeout(window._tt);
       window._tt = setTimeout(function(){ el.classList.remove('show'); }, 1600);
+    }
+    function setText(id, txt) {
+      var el = document.getElementById(id);
+      if (el && el.textContent !== txt) el.textContent = txt;
     }
     function switchTab(name) {
       activeTab = name;
@@ -529,6 +538,10 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
       fetchBrowse(false, false);
     }
     function reloadBrowse() {
+      // 手动刷新时清掉当前频道的内存缓存，强制走网络
+      Object.keys(browseMem).forEach(function(k){
+        if (k.indexOf(B.cat + '|') === 0) delete browseMem[k];
+      });
       B.page = 1;
       B.items = [];
       fetchBrowse(false, false);
@@ -539,6 +552,16 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
       fetchBrowse(true, false);
     }
 
+    function browseKeyOf(cat, primary, secondary, weekday, classId, page) {
+      return cat + '|' + primary + '|' + secondary + '|' + weekday + '|' + classId + '|' + page;
+    }
+    function rememberBrowse(key, data) {
+      if (!data) return;
+      var ok = data.cat === 'home'
+        ? !!(data.sections && data.sections.length)
+        : !!(data.items && data.items.length);
+      if (ok) browseMem[key] = { ts: Date.now(), data: data };
+    }
     function renderFilterBar(data) {
       var box = document.getElementById('filterBox');
       var pEl = document.getElementById('primaryChips');
@@ -594,6 +617,12 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
     function fetchBrowse(append, isRetry) {
       B.loading = true;
       var reqCat = B.cat;
+      var reqPrimary = B.primary;
+      var reqSecondary = B.secondary;
+      var reqWeekday = B.weekday;
+      var reqClassId = B.classId;
+      var reqPage = B.page;
+      var reqKey = browseKeyOf(reqCat, reqPrimary, reqSecondary, reqWeekday, reqClassId, reqPage);
       var st = document.getElementById('browseStatus');
       var homeEl = document.getElementById('homeSections');
       var gridEl = document.getElementById('browseGrid');
@@ -625,11 +654,23 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
         + '&page=' + B.page
         + '&_t=' + Date.now();
 
-      fetch('/api/browse?' + qs)
-        .then(function(r){ return r.json(); })
+      // 手机端内存缓存：2 分钟内再次回到同一频道/同一页直接秒开，不再等电视 JS 线程转发
+      var hit = browseMem[reqKey];
+      var browseReq;
+      if (hit && Date.now() - hit.ts < 120000) {
+        browseReq = Promise.resolve(hit.data);
+      } else {
+        browseReq = fetch('/api/browse?' + qs).then(function(r){ return r.json(); });
+      }
+      browseReq
         .then(function(data){
           B.loading = false;
           if (B.cat !== reqCat) return;
+          rememberBrowse(reqKey, data);
+          rememberBrowse(
+            browseKeyOf(data.cat || reqCat, data.activePrimary || reqPrimary, data.activeSecondary || reqSecondary, data.activeWeekday || reqWeekday, reqClassId, data.page || reqPage),
+            data
+          );
           if (data.activePrimary) B.primary = data.activePrimary;
           if (data.activeSecondary) B.secondary = data.activeSecondary;
           if (data.activeWeekday) B.weekday = data.activeWeekday;
@@ -660,6 +701,7 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
           }
 
           var newItems = data.items || [];
+          var prevCount = append ? B.items.length : 0;
           B.items = append ? B.items.concat(newItems) : newItems;
           B.hasMore = !!data.hasMore;
 
@@ -671,9 +713,18 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
           }
 
           st.textContent = '已显示 ' + B.items.length + ' 部影片 · 点任意海报电视直接开播';
-          gridEl.innerHTML = B.items.map(function(it, idx){
-            return renderPosterCard(it, '_playBrowseItem(' + idx + ')');
-          }).join('');
+          if (append && prevCount > 0) {
+            // 增量追加新一页海报，保留已加载海报 DOM 及其图片缓存/解码结果
+            if (newItems.length) {
+              gridEl.insertAdjacentHTML('beforeend', newItems.map(function(it, i){
+                return renderPosterCard(it, '_playBrowseItem(' + (prevCount + i) + ')');
+              }).join(''));
+            }
+          } else {
+            gridEl.innerHTML = B.items.map(function(it, idx){
+              return renderPosterCard(it, '_playBrowseItem(' + idx + ')');
+            }).join('');
+          }
 
           if (B.hasMore) {
             moreBtn.classList.remove('hidden');
@@ -774,9 +825,10 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
       curMuted = !!m;
       var icon = (curMuted || curVol === 0) ? '🔇' : '🔊';
       var txt = curMuted ? '静音' : (curVol + '%');
-      ['playVolSlider','liveVolSlider'].forEach(function(id){ var el = document.getElementById(id); if (el) el.value = curVol; });
-      ['playVolVal','liveVolVal'].forEach(function(id){ var el = document.getElementById(id); if (el) el.textContent = txt; });
-      ['playMuteBtn','liveMuteBtn'].forEach(function(id){ var el = document.getElementById(id); if (el) el.textContent = icon; });
+      var sv = String(curVol);
+      ['playVolSlider','liveVolSlider'].forEach(function(id){ var el = document.getElementById(id); if (el && el.value !== sv) el.value = sv; });
+      ['playVolVal','liveVolVal'].forEach(function(id){ var el = document.getElementById(id); if (el && el.textContent !== txt) el.textContent = txt; });
+      ['playMuteBtn','liveMuteBtn'].forEach(function(id){ var el = document.getElementById(id); if (el && el.textContent !== icon) el.textContent = icon; });
     }
     function onVolInput(v) {
       volLockUntil = Date.now() + 2000;
@@ -806,23 +858,29 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
     }
 
     function renderPlayer(pl) {
-      document.getElementById('playTitle').textContent = pl.title || '当前未在播放影片';
-      document.getElementById('playSub').textContent = pl.title
+      setText('playTitle', pl.title || '当前未在播放影片');
+      setText('playSub', pl.title
         ? ((pl.sourceName ? ('当前源：' + pl.sourceName + ' · ') : '') + (pl.epCount > 0 ? ('共 ' + pl.epCount + ' 集') : '正在匹配片源与剧集…'))
-        : '去「选片」点一部影片，电视就会立刻播放';
-      document.getElementById('playEpBadge').textContent = pl.epCount > 0 ? ('第 ' + (pl.epIndex + 1) + ' / ' + pl.epCount + ' 集') : '--';
-      document.getElementById('playPauseBtn').textContent = pl.isPlaying ? '⏸ 暂停' : '▶ 播放';
-      document.getElementById('favBtn').textContent = pl.isFav ? '♥ 已收藏' : '♡ 收藏';
+        : '去「选片」点一部影片，电视就会立刻播放');
+      setText('playEpBadge', pl.epCount > 0 ? ('第 ' + (pl.epIndex + 1) + ' / ' + pl.epCount + ' 集') : '--');
+      setText('playPauseBtn', pl.isPlaying ? '⏸ 暂停' : '▶ 播放');
+      setText('favBtn', pl.isFav ? '♥ 已收藏' : '♡ 收藏');
       if (!seeking && Date.now() > seekLockUntil) {
         var sl = document.getElementById('seekSlider');
-        sl.max = Math.max(1, Math.floor(pl.durationSec || 0));
-        sl.value = Math.min(Number(sl.max), Math.floor(pl.positionSec || 0));
-        document.getElementById('playPos').textContent = fmt(pl.positionSec);
-        document.getElementById('playDur').textContent = fmt(pl.durationSec);
+        var maxSec = Math.max(1, Math.floor(pl.durationSec || 0));
+        var curSec = Math.min(maxSec, Math.floor(pl.positionSec || 0));
+        if (Number(sl.max) !== maxSec) sl.max = maxSec;
+        if (Number(sl.value) !== curSec) sl.value = curSec;
+        setText('playPos', fmt(pl.positionSec));
+        setText('playDur', fmt(pl.durationSec));
       }
+      var rateSig = String(pl.rate || 1);
+      if (rateSig !== lastRateSig) {
+        lastRateSig = rateSig;
       document.getElementById('rateChips').innerHTML = [0.75, 1, 1.25, 1.5, 2].map(function(r){
         return '<button class="chip chip-sm' + (Math.abs((pl.rate || 1) - r) < 0.05 ? ' active' : '') + '" onclick="sendPlayer(\\'setRate\\',' + r + ')">' + r + 'x</button>';
       }).join('');
+      }
 
       var epSig = (pl.epCount || 0) + ':' + (pl.epIndex || 0) + ':' + (epReverse ? 1 : 0);
       if (epSig !== lastEpSig) {
@@ -844,8 +902,10 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
 
       var btnPs = document.getElementById('btnPlaySpeed');
       if (btnPs) {
-        btnPs.disabled = !!pl.speedTesting;
-        btnPs.textContent = pl.speedTesting ? '深度测速中…' : '⚡ 测速换源';
+        var psBusy = !!pl.speedTesting;
+        var psTxt = psBusy ? '深度测速中…' : '⚡ 测速换源';
+        if (btnPs.disabled !== psBusy) btnPs.disabled = psBusy;
+        if (btnPs.textContent !== psTxt) btnPs.textContent = psTxt;
       }
 
       var srcs = pl.sources || [];
@@ -909,16 +969,16 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
         return;
       }
       bar.classList.remove('hidden');
-      document.getElementById('miniTitle').textContent = S.player.title;
-      document.getElementById('miniSub').textContent = (S.player.epCount > 0 ? ('第 ' + (S.player.epIndex + 1) + '/' + S.player.epCount + ' 集 · ') : '') + fmt(S.player.positionSec) + ' / ' + fmt(S.player.durationSec);
-      document.getElementById('miniPlayBtn').textContent = S.player.isPlaying ? '⏸' : '▶';
+      setText('miniTitle', S.player.title);
+      setText('miniSub', (S.player.epCount > 0 ? ('第 ' + (S.player.epIndex + 1) + '/' + S.player.epCount + ' 集 · ') : '') + fmt(S.player.positionSec) + ' / ' + fmt(S.player.durationSec));
+      setText('miniPlayBtn', S.player.isPlaying ? '⏸' : '▶');
     }
 
     function renderState() {
       if (!S) return;
       var pill = document.getElementById('connPill');
-      pill.textContent = '已同步 · ' + ({home:'首页',channel:'频道',live:'直播',play:'播放',search:'搜索',me:'我的',settings:'设置'}[S.page] || S.page);
-      pill.classList.remove('offline');
+      setText('connPill', '已同步 · ' + ({home:'首页',channel:'频道',live:'直播',play:'播放',search:'搜索',me:'我的',settings:'设置'}[S.page] || S.page));
+      if (pill.classList.contains('offline')) pill.classList.remove('offline');
 
       renderPlayer(S.player || {});
       updateMiniBar();
@@ -928,19 +988,25 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
 
       // Live panel
       var lv = S.live || {};
-      document.getElementById('liveNowTitle').textContent = lv.currentChannelName ? ('正在看：' + lv.currentChannelName) : '电视直播';
-      document.getElementById('liveSourceSub').textContent = lv.sourceName ? ('当前直播源：' + lv.sourceName) : '点上方「打开直播页」同步频道';
-      document.getElementById('liveCountBadge').textContent = (lv.channelCount || 0) + ' 台';
+      setText('liveNowTitle', lv.currentChannelName ? ('正在看：' + lv.currentChannelName) : '电视直播');
+      setText('liveSourceSub', lv.sourceName ? ('当前直播源：' + lv.sourceName) : '点上方「打开直播页」同步频道');
+      setText('liveCountBadge', (lv.channelCount || 0) + ' 台');
       if ((lv.channelCount || 0) > 0 && (lv.channelsVersion || 0) !== fetchedLiveVer) {
         fetchLiveChannelsIfNeeded(lv.channelsVersion || 0);
       }
+      var liveSrcSig = (lv.sourceKey || '') + '|' + (lv.sources || []).map(function(src){ return src.key + ':' + src.name; }).join(',');
+      if (liveSrcSig !== lastLiveSrcSig) {
+        lastLiveSrcSig = liveSrcSig;
       document.getElementById('liveSourcesWrap').innerHTML = (lv.sources || []).map(function(src){
         return '<button class="chip chip-sm' + (src.key === lv.sourceKey ? ' active' : '') + '" onclick="sendLive(\\'selectSource\\',' + JSON.stringify(src.key).replace(/"/g,'&quot;') + ')">' + esc(src.name) + '</button>';
       }).join('');
+      }
       var btnLs = document.getElementById('btnLiveSpeed');
       if (btnLs) {
-        btnLs.disabled = !!lv.speedTesting;
-        btnLs.textContent = lv.speedTesting ? '正在测速路线…' : '⚡ 测速选最快路线';
+        var lsBusy = !!lv.speedTesting;
+        var lsTxt = lsBusy ? '正在测速路线…' : '⚡ 测速选最快路线';
+        if (btnLs.disabled !== lsBusy) btnLs.disabled = lsBusy;
+        if (btnLs.textContent !== lsTxt) btnLs.textContent = lsTxt;
       }
       var lSpeedMap = {};
       (lv.lineSpeeds || []).forEach(function(item){ lSpeedMap[item.index] = item; });
@@ -952,7 +1018,11 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
           lHtml += '<button class="chip chip-sm' + (li === lv.lineIndex ? ' active' : '') + '" onclick="sendLive(\\'selectLine\\',' + li + ')">线路 ' + (li + 1) + spTxt + '</button>';
         }
       }
+      var liveLinesSig = (lv.lineCount || 0) + '|' + (lv.lineIndex || 0) + '|' + (lv.lineSpeeds || []).map(function(item){ return item.index + ':' + (item.ok ? item.latencyMs : 'x'); }).join(',');
+      if (liveLinesSig !== lastLiveLinesSig) {
+        lastLiveLinesSig = liveLinesSig;
       document.getElementById('liveLinesWrap').innerHTML = lHtml;
+      }
       var liveSig = lv.sourceKey + '|' + lv.currentGroupKey + '|' + (lv.channelCount || 0) + '|' + lv.loading + '|' + lv.errorText;
       if (liveSig !== lastLiveSig) {
         lastLiveSig = liveSig;
@@ -961,8 +1031,8 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
 
       // Update panel
       var up = S.update || {};
-      document.getElementById('verBadge').textContent = 'v' + (up.currentVersion || '--');
-      document.getElementById('updStatus').textContent = up.error
+      setText('verBadge', 'v' + (up.currentVersion || '--'));
+      setText('updStatus', up.error
         ? ('出错：' + up.error)
         : up.downloading
           ? ('电视正在下载 v' + up.latestVersion + '（' + up.progress + '%）…下载完成后自动弹出安装确认')
@@ -970,16 +1040,22 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
             ? '正在检查新版本…'
             : up.hasUpdate
               ? ('发现新版本 v' + up.latestVersion + '！点击右侧按钮即可立即下载安装。')
-              : (up.message || '当前已是最新版本（应用启动时也会自动检查并更新）。');
-      document.getElementById('btnCheckUpd').disabled = !!(up.checking || up.downloading);
+              : (up.message || '当前已是最新版本（应用启动时也会自动检查并更新）。'));
+      var btnCk = document.getElementById('btnCheckUpd');
+      var ckBusy = !!(up.checking || up.downloading);
+      if (btnCk.disabled !== ckBusy) btnCk.disabled = ckBusy;
       var btnIns = document.getElementById('btnInstallUpd');
-      btnIns.disabled = !up.hasUpdate || !!up.downloading;
-      btnIns.textContent = up.downloading ? ('下载中 ' + up.progress + '%') : (up.hasUpdate ? ('⬇ 更新至 v' + up.latestVersion) : '已是最新版');
+      var insBusy = !up.hasUpdate || !!up.downloading;
+      var insTxt = up.downloading ? ('下载中 ' + up.progress + '%') : (up.hasUpdate ? ('⬇ 更新至 v' + up.latestVersion) : '已是最新版');
+      if (btnIns.disabled !== insBusy) btnIns.disabled = insBusy;
+      if (btnIns.textContent !== insTxt) btnIns.textContent = insTxt;
       var pBox = document.getElementById('updProgBox');
       pBox.classList.toggle('hidden', !up.downloading);
       if (up.downloading) {
-        document.getElementById('updProgText').textContent = (up.progress || 0) + '%';
-        document.getElementById('updProgFill').style.width = (up.progress || 0) + '%';
+        setText('updProgText', (up.progress || 0) + '%');
+        var pFill = document.getElementById('updProgFill');
+        var pWidth = (up.progress || 0) + '%';
+        if (pFill.style.width !== pWidth) pFill.style.width = pWidth;
       }
     }
 
@@ -997,10 +1073,15 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
       fetch('/state', ctrl ? { signal: ctrl.signal } : undefined)
         .then(function(r){ return r.json(); })
         .then(function(data){
-          S = data;
-          renderState();
+          var js = JSON.stringify(data);
+          if (js !== lastStateJson) {
+            lastStateJson = js;
+            S = data;
+            renderState();
+          }
         })
         .catch(function(){
+          lastStateJson = '';
           var pill = document.getElementById('connPill');
           pill.textContent = '连接断开';
           pill.classList.add('offline');
