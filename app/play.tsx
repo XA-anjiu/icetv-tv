@@ -356,6 +356,9 @@ export default function PlayScreen() {
     return () => clearTimeout(watchdog);
   }, [currentUrl, retryTick]);
 
+  const persistProgressRef = useRef(persistProgress);
+  persistProgressRef.current = persistProgress;
+
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {
       const active = state === 'active';
@@ -363,24 +366,24 @@ export default function PlayScreen() {
       if (!active) {
         videoRef.current?.pauseAsync().catch(() => {});
         setIsPlaying(false);
-        persistProgress(posRef.current / 1000, durRef.current / 1000);
+        persistProgressRef.current(posRef.current / 1000, durRef.current / 1000);
       }
     });
     return () => {
       sub.remove();
       videoRef.current?.stopAsync().catch(() => {});
       videoRef.current?.unloadAsync().catch(() => {});
-      persistProgress(posRef.current / 1000, durRef.current / 1000);
+      persistProgressRef.current(posRef.current / 1000, durRef.current / 1000);
     };
-  }, [persistProgress]);
+  }, []);
 
   useEffect(() => {
     if (!isScreenFocused) {
       videoRef.current?.pauseAsync().catch(() => {});
       setIsPlaying(false);
-      persistProgress(posRef.current / 1000, durRef.current / 1000);
+      persistProgressRef.current(posRef.current / 1000, durRef.current / 1000);
     }
-  }, [isScreenFocused, persistProgress]);
+  }, [isScreenFocused]);
 
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
