@@ -12,11 +12,11 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
       --text: #eceef1; --muted: #8c929c; --ok: #34d399; --err: #fb7185; --amber: #fcd34d;
     }
     html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; }
-    body { padding-bottom: 132px; }
+    body { padding-bottom: 136px; }
     .topbar {
       position: sticky; top: 0; z-index: 30;
       display: flex; align-items: center; gap: 10px;
-      padding: 12px 14px; background: rgba(13,14,17,0.92); backdrop-filter: blur(12px);
+      padding: 11px 14px; background: rgba(13,14,17,0.94); backdrop-filter: blur(12px);
       border-bottom: 1px solid var(--border);
     }
     .logo {
@@ -29,7 +29,7 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
       background: rgba(52,211,153,0.14); color: var(--ok); font-weight: 600;
     }
     .pill.offline { background: rgba(251,113,133,0.14); color: var(--err); }
-    .page { max-width: 520px; margin: 0 auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 12px; }
+    .page { max-width: 540px; margin: 0 auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 11px; }
     .hidden { display: none !important; }
     .card {
       background: var(--card); border: 1px solid var(--border);
@@ -64,7 +64,9 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
       padding: 7px 13px; border-radius: 999px; font-size: 12px; white-space: nowrap;
       background: var(--glass); color: var(--muted); border: 1px solid transparent; flex-shrink: 0;
     }
-    .chip.active { background: rgba(61,141,198,0.22); border-color: var(--brand2); color: #fff; }
+    .chip.active { background: rgba(61,141,198,0.24); border-color: var(--brand2); color: #fff; }
+    .chip-sm { padding: 5px 11px; font-size: 12px; }
+    .filter-box { display: flex; flex-direction: column; gap: 7px; }
     /* Poster 3-col grid */
     .poster-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
     .poster-card {
@@ -78,22 +80,21 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
     .poster-wrap img { width: 100%; height: 100%; object-fit: cover; display: block; }
     .poster-rate {
       position: absolute; top: 5px; right: 5px; font-size: 10px; font-weight: 700;
-      padding: 2px 5px; border-radius: 6px; background: rgba(0,0,0,0.72); color: var(--amber);
-    }
-    .poster-tag {
-      position: absolute; bottom: 5px; left: 5px; font-size: 10px; font-weight: 600;
-      padding: 2px 5px; border-radius: 6px; background: rgba(61,141,198,0.88); color: #fff;
+      padding: 2px 5px; border-radius: 6px; background: rgba(0,0,0,0.74); color: var(--amber);
     }
     .poster-title {
       font-size: 12px; font-weight: 600; color: var(--text);
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     }
     .poster-sub { font-size: 11px; color: var(--muted); }
+    .load-more-btn {
+      width: 100%; padding: 12px; border-radius: 12px;
+      background: rgba(61,141,198,0.16); color: var(--brand2);
+      border: 1px solid rgba(95,168,216,0.3); font-size: 13px; font-weight: 700;
+    }
     /* Grids & Lists */
     .grid2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
     .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-    .grid5 { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
-    .grid5 button { font-size: 12px; padding: 10px 4px; }
     .ep-grid {
       display: grid; grid-template-columns: repeat(5, 1fr); gap: 7px;
       max-height: 260px; overflow-y: auto; padding-right: 2px;
@@ -118,7 +119,7 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
     /* Mini floating now-playing bar */
     .mini-bar {
       position: fixed; left: 10px; right: 10px; bottom: 64px; z-index: 35;
-      max-width: 500px; margin: 0 auto;
+      max-width: 520px; margin: 0 auto;
       display: flex; align-items: center; gap: 10px;
       padding: 9px 12px; border-radius: 14px;
       background: rgba(24, 28, 36, 0.96); backdrop-filter: blur(14px);
@@ -143,7 +144,7 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
     .bnav-btn .ico { font-size: 17px; line-height: 1.1; }
     .bnav-btn.active { color: var(--brand2); background: rgba(61,141,198,0.12); }
     .toast {
-      position: fixed; top: 64px; left: 50%; transform: translateX(-50%);
+      position: fixed; top: 62px; left: 50%; transform: translateX(-50%);
       background: var(--brand); color: #fff; padding: 8px 16px; border-radius: 999px;
       font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 60; white-space: nowrap;
     }
@@ -157,7 +158,7 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
     <div class="pill" id="connPill">连接中…</div>
   </div>
 
-  <!-- TAB 1: 选片 & 搜片 -->
+  <!-- TAB 1: 选片 & 搜片（完整同步电视 7 大频道 + 多级地区/类型筛选 + 分页加载更多） -->
   <div id="tab-browse" class="page">
     <div class="card">
       <form class="row" onsubmit="event.preventDefault(); doPhoneSearch();">
@@ -173,20 +174,35 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
       </div>
     </div>
 
+    <!-- Top 7 TV Channels -->
     <div class="chips-scroll" id="catChips">
-      <button class="chip active" data-cat="movie" onclick="loadBrowse('movie')">热门电影</button>
-      <button class="chip" data-cat="tv" onclick="loadBrowse('tv')">热门剧集</button>
-      <button class="chip" data-cat="anime" onclick="loadBrowse('anime')">每日动漫</button>
-      <button class="chip" data-cat="show" onclick="loadBrowse('show')">热门综艺</button>
-      <button class="chip" data-cat="short" onclick="loadBrowse('short')">短剧</button>
-      <button class="chip" data-cat="manju" onclick="loadBrowse('manju')">漫剧</button>
+      <button class="chip active" data-cat="home" onclick="selectChannel('home')">首页</button>
+      <button class="chip" data-cat="movie" onclick="selectChannel('movie')">电影</button>
+      <button class="chip" data-cat="tv" onclick="selectChannel('tv')">剧集</button>
+      <button class="chip" data-cat="anime" onclick="selectChannel('anime')">动漫</button>
+      <button class="chip" data-cat="show" onclick="selectChannel('show')">综艺</button>
+      <button class="chip" data-cat="short" onclick="selectChannel('short')">短剧</button>
+      <button class="chip" data-cat="manju" onclick="selectChannel('manju')">漫剧</button>
+    </div>
+
+    <!-- Sub-filters (Primary / Secondary Region / Weekday / Classes) -->
+    <div id="filterBox" class="filter-box hidden">
+      <div id="primaryChips" class="chips-scroll hidden"></div>
+      <div id="secondaryChips" class="chips-scroll hidden"></div>
+      <div id="classChips" class="chips-scroll hidden"></div>
     </div>
 
     <div class="between">
       <div id="browseStatus" class="muted">正在加载片单…</div>
-      <button style="padding:4px 10px;font-size:11px;" onclick="loadBrowse(currentCat)">刷新片单</button>
+      <button style="padding:4px 10px;font-size:11px;" onclick="reloadBrowse()">刷新</button>
     </div>
-    <div id="browseGrid" class="poster-grid"></div>
+
+    <!-- Home Multi-section View -->
+    <div id="homeSections" style="display:flex;flex-direction:column;gap:14px;"></div>
+
+    <!-- Channel Grid + Load More -->
+    <div id="browseGrid" class="poster-grid hidden"></div>
+    <button id="loadMoreBtn" class="load-more-btn hidden" onclick="loadMoreBrowse()">加载更多影片</button>
   </div>
 
   <!-- TAB 2: 播控 & 选集 & 换源 -->
@@ -276,7 +292,7 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
     </div>
   </div>
 
-  <!-- TAB 4: 我的 / 遥控 / 更新 -->
+  <!-- TAB 4: 我的 / 更新 -->
   <div id="tab-mine" class="page hidden">
     <div class="card">
       <div class="between">
@@ -297,20 +313,12 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
 
     <div class="card">
       <div class="between">
-        <span class="section-title">电视快捷跳转</span>
-        <button style="padding:5px 10px;font-size:12px;" onclick="sendNav('back')">← 电视返回</button>
+        <span class="section-title">电视快捷操作</span>
       </div>
-      <div class="grid5">
-        <button onclick="sendNav('/')">首页</button>
-        <button onclick="sendNav('/channel','movie')">电影</button>
-        <button onclick="sendNav('/channel','tv')">剧集</button>
-        <button onclick="sendNav('/channel','anime')">动漫</button>
-        <button onclick="sendNav('/channel','show')">综艺</button>
-        <button onclick="sendNav('/channel','short')">短剧</button>
-        <button onclick="sendNav('/channel','manju')">漫剧</button>
-        <button onclick="sendNav('/live')">直播</button>
-        <button onclick="sendNav('/me')">我的</button>
-        <button onclick="sendNav('/settings')">设置</button>
+      <div class="grid3">
+        <button onclick="sendNav('back')">← 电视返回</button>
+        <button onclick="sendNav('/')">🏠 电视回首页</button>
+        <button onclick="sendNav('/settings')">⚙ 电视设置</button>
       </div>
     </div>
 
@@ -357,7 +365,17 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
   <script>
     var S = null;
     var activeTab = 'browse';
-    var currentCat = 'movie';
+    var B = {
+      cat: 'home',
+      primary: '',
+      secondary: '',
+      weekday: '',
+      classId: '',
+      page: 1,
+      hasMore: false,
+      loading: false,
+      items: []
+    };
     var epReverse = false;
     var seeking = false;
     var lastLiveSig = '';
@@ -405,44 +423,243 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
     function sendLive(cmd, value) { post({ type: 'live', cmd: cmd, value: value }, '已切换'); }
     function sendUpdate(cmd) { post({ type: 'update', cmd: cmd }, cmd === 'check' ? '电视正在检查更新…' : '电视开始下载更新…'); }
 
-    function playDoubanItem(title, year, poster) {
-      post({ type: 'playDouban', title: title, year: year || '', poster: poster || '' }, '电视正在起播：' + title);
+    function playItem(it) {
+      if (it.source && it.id) {
+        post({
+          type: 'playSourceItem',
+          id: it.id,
+          title: it.title,
+          poster: it.poster || '',
+          year: it.year || '',
+          source: it.source,
+          sourceName: it.sourceName || it.source
+        }, '电视正在起播：' + it.title);
+      } else {
+        post({ type: 'playDouban', title: it.title, year: it.year || '', poster: it.poster || '' }, '电视正在起播：' + it.title);
+      }
       switchTab('play');
     }
-    function loadBrowse(cat, isRetry) {
-      currentCat = cat;
+    window._playBrowseItem = function(idx) {
+      var it = B.items[idx];
+      if (it) playItem(it);
+    };
+    window._homeMap = {};
+    window._playHomeItem = function(key) {
+      var it = window._homeMap[key];
+      if (it) playItem(it);
+    };
+
+    function renderPosterCard(it, onclickStr) {
+      return '<button class="poster-card" onclick="' + onclickStr + '">'
+        + '<div class="poster-wrap">'
+        + (it.poster ? '<img loading="lazy" src="' + esc(it.poster) + '" alt="" />' : '')
+        + (it.rate ? '<span class="poster-rate">★ ' + esc(it.rate) + '</span>' : '')
+        + '</div>'
+        + '<div class="poster-title">' + esc(it.title) + '</div>'
+        + '<div class="poster-sub">' + esc(it.year || '点击播放') + '</div>'
+        + '</button>';
+    }
+
+    function selectChannel(cat) {
+      B.cat = cat;
+      B.primary = '';
+      B.secondary = '';
+      B.weekday = '';
+      B.classId = '';
+      B.page = 1;
+      B.items = [];
+      B.hasMore = false;
       document.querySelectorAll('#catChips .chip').forEach(function(btn){
         btn.classList.toggle('active', btn.getAttribute('data-cat') === cat);
       });
+      fetchBrowse(false, false);
+    }
+    function selectPrimary(v) {
+      B.primary = v;
+      B.page = 1;
+      B.items = [];
+      fetchBrowse(false, false);
+    }
+    function selectSecondary(v) {
+      B.secondary = v;
+      B.classId = '';
+      B.page = 1;
+      B.items = [];
+      fetchBrowse(false, false);
+    }
+    function selectWeekday(v) {
+      B.weekday = v;
+      B.page = 1;
+      B.items = [];
+      fetchBrowse(false, false);
+    }
+    function selectClassId(v) {
+      B.classId = v;
+      B.page = 1;
+      B.items = [];
+      fetchBrowse(false, false);
+    }
+    function reloadBrowse() {
+      B.page = 1;
+      B.items = [];
+      fetchBrowse(false, false);
+    }
+    function loadMoreBrowse() {
+      if (B.loading || !B.hasMore) return;
+      B.page += 1;
+      fetchBrowse(true, false);
+    }
+
+    function renderFilterBar(data) {
+      var box = document.getElementById('filterBox');
+      var pEl = document.getElementById('primaryChips');
+      var sEl = document.getElementById('secondaryChips');
+      var cEl = document.getElementById('classChips');
+
+      if (B.cat === 'home') {
+        box.classList.add('hidden');
+        return;
+      }
+
+      var hasAny = false;
+      if (data.primaryOptions && data.primaryOptions.length) {
+        hasAny = true;
+        pEl.classList.remove('hidden');
+        pEl.innerHTML = data.primaryOptions.map(function(o){
+          return '<button class="chip chip-sm' + (o.value === data.activePrimary ? ' active' : '') + '" onclick="selectPrimary(' + JSON.stringify(o.value).replace(/"/g,'&quot;') + ')">' + esc(o.label) + '</button>';
+        }).join('');
+      } else {
+        pEl.classList.add('hidden');
+      }
+
+      if (data.weekdayOptions && data.weekdayOptions.length) {
+        hasAny = true;
+        sEl.classList.remove('hidden');
+        sEl.innerHTML = data.weekdayOptions.map(function(o){
+          return '<button class="chip chip-sm' + (o.value === data.activeWeekday ? ' active' : '') + '" onclick="selectWeekday(' + JSON.stringify(o.value).replace(/"/g,'&quot;') + ')">' + esc(o.label) + '</button>';
+        }).join('');
+      } else if (data.secondaryOptions && data.secondaryOptions.length && data.activePrimary !== '全部') {
+        hasAny = true;
+        sEl.classList.remove('hidden');
+        sEl.innerHTML = data.secondaryOptions.map(function(o){
+          return '<button class="chip chip-sm' + (o.value === data.activeSecondary ? ' active' : '') + '" onclick="selectSecondary(' + JSON.stringify(o.value).replace(/"/g,'&quot;') + ')">' + esc(o.label) + '</button>';
+        }).join('');
+      } else {
+        sEl.classList.add('hidden');
+      }
+
+      if (data.classes && data.classes.length) {
+        hasAny = true;
+        cEl.classList.remove('hidden');
+        var allOpt = '<button class="chip chip-sm' + (!data.activeClassId ? ' active' : '') + '" onclick="selectClassId(\\'\\')">全部类型</button>';
+        cEl.innerHTML = allOpt + data.classes.map(function(cl){
+          return '<button class="chip chip-sm' + (String(cl.id) === String(data.activeClassId) ? ' active' : '') + '" onclick="selectClassId(' + JSON.stringify(String(cl.id)).replace(/"/g,'&quot;') + ')">' + esc(cl.name) + '</button>';
+        }).join('');
+      } else {
+        cEl.classList.add('hidden');
+      }
+
+      box.classList.toggle('hidden', !hasAny);
+    }
+
+    function fetchBrowse(append, isRetry) {
+      B.loading = true;
+      var reqCat = B.cat;
       var st = document.getElementById('browseStatus');
-      var grid = document.getElementById('browseGrid');
-      st.textContent = '正在加载片单…';
-      grid.innerHTML = '';
-      fetch('/api/browse?cat=' + encodeURIComponent(cat) + '&_t=' + Date.now())
+      var homeEl = document.getElementById('homeSections');
+      var gridEl = document.getElementById('browseGrid');
+      var moreBtn = document.getElementById('loadMoreBtn');
+
+      if (!append) {
+        st.textContent = '正在加载片单…';
+        if (B.cat === 'home') {
+          homeEl.classList.remove('hidden');
+          gridEl.classList.add('hidden');
+          moreBtn.classList.add('hidden');
+          homeEl.innerHTML = '';
+        } else {
+          homeEl.classList.add('hidden');
+          gridEl.classList.remove('hidden');
+          gridEl.innerHTML = '';
+          moreBtn.classList.add('hidden');
+        }
+      } else {
+        moreBtn.disabled = true;
+        moreBtn.textContent = '正在加载更多…';
+      }
+
+      var qs = 'cat=' + encodeURIComponent(B.cat)
+        + '&primary=' + encodeURIComponent(B.primary)
+        + '&secondary=' + encodeURIComponent(B.secondary)
+        + '&weekday=' + encodeURIComponent(B.weekday)
+        + '&classId=' + encodeURIComponent(B.classId)
+        + '&page=' + B.page
+        + '&_t=' + Date.now();
+
+      fetch('/api/browse?' + qs)
         .then(function(r){ return r.json(); })
         .then(function(data){
-          var items = data.items || [];
-          if (!items.length) {
-            st.textContent = data.message || '该分类暂无数据，可点右侧刷新或用上方搜索框搜片';
-            if (!isRetry) {
-              setTimeout(function(){ if (currentCat === cat) loadBrowse(cat, true); }, 2500);
+          B.loading = false;
+          if (B.cat !== reqCat) return;
+          if (data.activePrimary) B.primary = data.activePrimary;
+          if (data.activeSecondary) B.secondary = data.activeSecondary;
+          if (data.activeWeekday) B.weekday = data.activeWeekday;
+
+          renderFilterBar(data);
+
+          if (B.cat === 'home') {
+            var secs = data.sections || [];
+            if (!secs.length) {
+              st.textContent = data.message || '正在等待电视同步片单…';
+              if (!isRetry) setTimeout(function(){ if (B.cat === 'home') fetchBrowse(false, true); }, 2500);
+              return;
             }
+            st.textContent = '首页精选 · 点任意海报电视直接开播';
+            window._homeMap = {};
+            homeEl.innerHTML = secs.map(function(sec){
+              var cards = (sec.items || []).map(function(it, i){
+                var hk = sec.key + '_' + i;
+                window._homeMap[hk] = it;
+                return renderPosterCard(it, '_playHomeItem(\\'' + hk + '\\')');
+              }).join('');
+              return '<div style="display:flex;flex-direction:column;gap:8px;">'
+                + '<div class="between"><span class="section-title">' + esc(sec.title) + '</span>'
+                + '<button style="padding:4px 10px;font-size:11px;" onclick="selectChannel(\\'' + sec.key + '\\')">更多筛选 →</button></div>'
+                + '<div class="poster-grid">' + cards + '</div></div>';
+            }).join('');
             return;
           }
-          st.textContent = '共 ' + items.length + ' 部影片 · 点任意海报电视直接开播';
-          grid.innerHTML = items.map(function(it){
-            var args = JSON.stringify(it.title || '') + ',' + JSON.stringify(it.year || '') + ',' + JSON.stringify(it.poster || '');
-            return '<button class="poster-card" onclick="playDoubanItem(' + args.replace(/"/g,'&quot;') + ')">'
-              + '<div class="poster-wrap">'
-              + (it.poster ? '<img loading="lazy" src="' + esc(it.poster) + '" alt="" />' : '')
-              + (it.rate ? '<span class="poster-rate">★ ' + esc(it.rate) + '</span>' : '')
-              + '</div>'
-              + '<div class="poster-title">' + esc(it.title) + '</div>'
-              + '<div class="poster-sub">' + esc(it.year || '点击播放') + '</div>'
-              + '</button>';
+
+          var newItems = data.items || [];
+          B.items = append ? B.items.concat(newItems) : newItems;
+          B.hasMore = !!data.hasMore;
+
+          if (!B.items.length) {
+            st.textContent = data.message || '该分类暂无数据，可切换上方筛选或直接搜片';
+            moreBtn.classList.add('hidden');
+            if (!isRetry && !append) setTimeout(function(){ if (B.cat === reqCat) fetchBrowse(false, true); }, 2500);
+            return;
+          }
+
+          st.textContent = '已显示 ' + B.items.length + ' 部影片 · 点任意海报电视直接开播';
+          gridEl.innerHTML = B.items.map(function(it, idx){
+            return renderPosterCard(it, '_playBrowseItem(' + idx + ')');
           }).join('');
+
+          if (B.hasMore) {
+            moreBtn.classList.remove('hidden');
+            moreBtn.disabled = false;
+            moreBtn.textContent = '加载更多影片（当前 ' + B.items.length + ' 部）';
+          } else {
+            moreBtn.classList.add('hidden');
+          }
         })
-        .catch(function(){ st.textContent = '加载失败，请检查与电视的 Wi-Fi 连接'; });
+        .catch(function(){
+          B.loading = false;
+          st.textContent = '加载失败，请检查与电视的 Wi-Fi 连接';
+          moreBtn.disabled = false;
+          moreBtn.textContent = '重试加载更多';
+        });
     }
 
     function doPhoneSearch() {
@@ -542,7 +759,7 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
         document.getElementById('playDur').textContent = fmt(pl.durationSec);
       }
       document.getElementById('rateChips').innerHTML = [0.75, 1, 1.25, 1.5, 2].map(function(r){
-        return '<button class="chip' + (Math.abs((pl.rate || 1) - r) < 0.05 ? ' active' : '') + '" onclick="sendPlayer(\\'setRate\\',' + r + ')">' + r + 'x</button>';
+        return '<button class="chip chip-sm' + (Math.abs((pl.rate || 1) - r) < 0.05 ? ' active' : '') + '" onclick="sendPlayer(\\'setRate\\',' + r + ')">' + r + 'x</button>';
       }).join('');
 
       var epSig = (pl.epCount || 0) + ':' + (pl.epIndex || 0) + ':' + (epReverse ? 1 : 0);
@@ -566,7 +783,7 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
       var btnPs = document.getElementById('btnPlaySpeed');
       if (btnPs) {
         btnPs.disabled = !!pl.speedTesting;
-        btnPs.textContent = pl.speedTesting ? '测速中…' : '⚡ 测速换源';
+        btnPs.textContent = pl.speedTesting ? '深度测速中…' : '⚡ 测速换源';
       }
 
       var srcs = pl.sources || [];
@@ -578,7 +795,7 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
           ? srcs.map(function(sr){
               var spBadge = '';
               if (sr.speedOk === true && sr.latencyMs) {
-                var col = sr.latencyMs < 600 ? '#34d399' : (sr.latencyMs < 1500 ? '#5fa8d8' : '#fcd34d');
+                var col = sr.latencyMs < 900 ? '#34d399' : (sr.latencyMs < 2000 ? '#5fa8d8' : '#fcd34d');
                 spBadge = '<span class="badge" style="color:' + col + ';background:rgba(255,255,255,0.08);">' + sr.latencyMs + 'ms</span>';
               } else if (sr.speedOk === false) {
                 spBadge = '<span class="badge" style="color:#fb7185;background:rgba(251,113,133,0.14);">不可用</span>';
@@ -638,7 +855,7 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
       document.getElementById('liveSourceSub').textContent = lv.sourceName ? ('当前直播源：' + lv.sourceName) : '点上方「打开直播页」同步频道';
       document.getElementById('liveCountBadge').textContent = (lv.channels ? lv.channels.length : 0) + ' 台';
       document.getElementById('liveSourcesWrap').innerHTML = (lv.sources || []).map(function(src){
-        return '<button class="chip' + (src.key === lv.sourceKey ? ' active' : '') + '" onclick="sendLive(\\'selectSource\\',' + JSON.stringify(src.key).replace(/"/g,'&quot;') + ')">' + esc(src.name) + '</button>';
+        return '<button class="chip chip-sm' + (src.key === lv.sourceKey ? ' active' : '') + '" onclick="sendLive(\\'selectSource\\',' + JSON.stringify(src.key).replace(/"/g,'&quot;') + ')">' + esc(src.name) + '</button>';
       }).join('');
       var btnLs = document.getElementById('btnLiveSpeed');
       if (btnLs) {
@@ -652,7 +869,7 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
         for (var li = 0; li < lv.lineCount; li++) {
           var sp = lSpeedMap[li];
           var spTxt = sp ? (sp.ok ? (' · ' + sp.latencyMs + 'ms') : ' · 不可用') : '';
-          lHtml += '<button class="chip' + (li === lv.lineIndex ? ' active' : '') + '" onclick="sendLive(\\'selectLine\\',' + li + ')">线路 ' + (li + 1) + spTxt + '</button>';
+          lHtml += '<button class="chip chip-sm' + (li === lv.lineIndex ? ' active' : '') + '" onclick="sendLive(\\'selectLine\\',' + li + ')">线路 ' + (li + 1) + spTxt + '</button>';
         }
       }
       document.getElementById('liveLinesWrap').innerHTML = lHtml;
@@ -697,7 +914,7 @@ export const getIceRemoteHTML = () => `<!DOCTYPE html>
       });
     }
 
-    loadBrowse('movie');
+    selectChannel('home');
     poll();
     setInterval(poll, 1400);
   </script>

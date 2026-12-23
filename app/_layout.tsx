@@ -135,6 +135,22 @@ export default function RootLayout() {
           poster: action.poster || '',
         });
         router.push('/play' as any);
+      } else if (action.type === 'playSourceItem' && action.source && action.id) {
+        store.setActiveMedia(
+          {
+            id: action.id,
+            title: action.title,
+            poster: action.poster || '',
+            episodes: [],
+            source: action.source,
+            source_name: action.sourceName || action.source,
+            year: action.year || '',
+            origin: 'icetv',
+          },
+          null,
+          0,
+        );
+        router.push('/play' as any);
       } else if (action.type === 'playPhoneSearch') {
         const g = iceRemoteService.getPhoneSearchGroup(action.index);
         if (g && g.variants.length) {

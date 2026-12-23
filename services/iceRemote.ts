@@ -5,12 +5,29 @@ import { icetvClient } from './icetv';
 import { getPosterCandidates } from './imageUrl';
 import { searchAllSources } from './localSources';
 import { BangumiCalendarDay, DoubanItem, VideoGroup } from './iceTypes';
+import {
+  CHANNEL_TITLE,
+  ChannelOption,
+  PRIMARY_OPTIONS,
+  SECONDARY_OPTIONS,
+  todayWeekday,
+  WEEKDAYS,
+} from '@/constants/IceTheme';
 import { useIceStore } from '@/stores/iceStore';
 
 export type RemoteAction =
   | { type: 'search'; query: string }
   | { type: 'searchPlay'; index: number }
   | { type: 'playDouban'; title: string; year?: string; poster?: string }
+  | {
+      type: 'playSourceItem';
+      id: string;
+      title: string;
+      poster?: string;
+      year?: string;
+      source: string;
+      sourceName?: string;
+    }
   | { type: 'playPhoneSearch'; index: number }
   | { type: 'playRecord'; key: string }
   | { type: 'playFav'; key: string }
@@ -123,10 +140,30 @@ type ActionListener = (action: RemoteAction) => void;
 type ConnectListener = () => void;
 
 interface BrowseItemDTO {
+  id?: string;
   title: string;
   poster: string;
   rate: string;
   year: string;
+  source?: string;
+  sourceName?: string;
+}
+
+interface BrowseResponseDTO {
+  cat: string;
+  items?: BrowseItemDTO[];
+  sections?: Array<{ key: string; title: string; items: BrowseItemDTO[] }>;
+  primaryOptions?: ChannelOption[];
+  secondaryOptions?: ChannelOption[];
+  weekdayOptions?: ChannelOption[];
+  classes?: Array<{ id: string; name: string }>;
+  activePrimary?: string;
+  activeSecondary?: string;
+  activeWeekday?: string;
+  activeClassId?: string;
+  page?: number;
+  hasMore?: boolean;
+  message?: string;
 }
 
 function fastPoster(raw?: string): string {
@@ -151,30 +188,15 @@ function parseQueryParam(url: string, key: string): string {
   return '';
 }
 
-function bangumiToBrowse(days: BangumiCalendarDay[]): BrowseItemDTO[] {
-  const out: BrowseItemDTO[] = [];
-  const seen = new Set<string>();
-  const todayEn = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][new Date().getDay()];
-  const ordered = [
-    ...days.filter((d) => d.weekday?.en === todayEn),
-    ...days.filter((d) => d.weekday?.en !== todayEn),
-  ];
-  for (const d of ordered) {
-    for (const it of d.items || []) {
-      const title = it.name_cn || it.name;
-      if (!title || seen.has(title)) continue;
-      seen.add(title);
-      const rawPoster = it.images?.large || it.images?.common || it.images?.medium || '';
-      out.push({
-        title,
-        poster: fastPoster(rawPoster),
-        rate: it.rating?.score ? it.rating.score.toFixed(1) : '',
-        year: (it.air_date || '').slice(0, 4),
-      });
-      if (out.length >= 24) return out;
-    }
-  }
-  return out;
+function bangumiByWeekday(days: BangumiCalendarDay[], weekday: string): BrowseItemDTO[] {
+  const day = days.find((d) => d.weekday?.en === weekday);
+  return (day?.items || []).map((it) => ({
+    id: String(it.id),
+    title: it.name_cn || it.name,
+    poster: fastPoster(it.images?.large || it.images?.common || it.images?.medium || ''),
+    rate: it.rating?.score ? it.rating.score.toFixed(1) : '',
+    year: (it.air_date || '').slice(0, 4),
+  }));
 }
 
 class IceRemoteService {
@@ -182,7 +204,7 @@ class IceRemoteService {
   private listeners = new Set<ActionListener>();
   private connectListeners = new Set<ConnectListener>();
   private serverUrl = '';
-  private browseCache = new Map<string, { ts: number; items: BrowseItemDTO[] }>();
+  private browseCache = new Map<string, { ts: number; data: BrowseResponseDTO }>();
   private lastPhoneSearchGroups: VideoGroup[] = [];
 
   private state: RemoteSyncState = {
@@ -263,8 +285,13 @@ class IceRemoteService {
       }
 
       if (req.method === 'GET' && req.url.startsWith('/api/browse')) {
-        const cat = parseQueryParam(req.url, 'cat') || 'movie';
-        const data = await this.handleBrowse(cat);
+        const cat = parseQueryParam(req.url, 'cat') || 'home';
+        const primary = parseQueryParam(req.url, 'primary');
+        const secondary = parseQueryParam(req.url, 'secondary');
+        const weekday = parseQueryParam(req.url, 'weekday');
+        const classId = parseQueryParam(req.url, 'classId');
+        const page = Math.max(1, parseInt(parseQueryParam(req.url, 'page') || '1', 10) || 1);
+        const data = await this.handleBrowse({ cat, primary, secondary, weekday, classId, page });
         return {
           statusCode: 200,
           headers: jsonHeaders,
@@ -363,70 +390,221 @@ class IceRemoteService {
     });
   }
 
-  private async handleBrowse(cat: string): Promise<{ items: BrowseItemDTO[]; message?: string }> {
-    const cached = this.browseCache.get(cat);
-    if (cached && Date.now() - cached.ts < 5 * 60 * 1000) {
-      return { items: cached.items };
+  private async handleBrowse(params: {
+    cat: string;
+    primary: string;
+    secondary: string;
+    weekday: string;
+    classId: string;
+    page: number;
+  }): Promise<BrowseResponseDTO> {
+    const { cat, page } = params;
+    const cacheKey = `${cat}|${params.primary}|${params.secondary}|${params.weekday}|${params.classId}|${page}`;
+    const cached = this.browseCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < 3 * 60 * 1000) {
+      return cached.data;
     }
+
     // Wait briefly if TV auto-login is still completing right after cold start
     for (let wait = 0; wait < 6 && !useIceStore.getState().auth.loggedIn; wait++) {
       await new Promise((r) => setTimeout(r, 500));
     }
     const auth = useIceStore.getState().auth;
     if (!auth.loggedIn) {
-      return { items: [], message: '电视端正在登录 IceTV，请稍候点击刷新或直接用上方搜索框搜片' };
+      return { cat, items: [], message: '电视端正在登录 IceTV，请稍候点刷新或直接用上方搜索框搜片' };
     }
+
+    const mapDouban = (list: DoubanItem[]): BrowseItemDTO[] =>
+      (list || []).map((x) => ({
+        id: x.id,
+        title: x.title,
+        poster: fastPoster(x.poster),
+        rate: x.rate || '',
+        year: x.year || '',
+      }));
+
     try {
-      let items: BrowseItemDTO[] = [];
-      const mapDouban = (list: DoubanItem[]) =>
-        (list || []).slice(0, 24).map((x) => ({
-          title: x.title,
-          poster: fastPoster(x.poster),
-          rate: x.rate || '',
-          year: x.year || '',
-        }));
-
-      if (cat === 'movie') {
-        const r = await icetvClient.douban('movie', '热门', 24);
-        items = mapDouban(r.list || []);
-      } else if (cat === 'tv') {
-        const r = await icetvClient.doubanRecommends({ kind: 'tv', format: '电视剧', limit: 24 });
-        items = mapDouban(r.list || []);
-      } else if (cat === 'anime') {
-        const days = await icetvClient.bangumiCalendar();
-        items = bangumiToBrowse(days || []);
-      } else if (cat === 'show') {
-        const r = await icetvClient.doubanRecommends({ kind: 'tv', format: '综艺', limit: 24 });
-        items = mapDouban(r.list || []);
-      } else if (cat === 'short' || cat === 'manju') {
-        const cfg = await icetvClient.serverConfig();
-        const kw = cat === 'short' ? '短剧' : '漫剧';
-        const cats = (cfg.CustomCategories || []).filter((c) => c.name === kw);
-        for (const c of cats.slice(0, 4)) {
-          try {
-            const catRes = await icetvClient.sourceCategory(c.query, undefined, 1);
-            const list = catRes.items || [];
-            if (list.length > 0) {
-              items = list.slice(0, 24).map((x) => ({
-                title: x.title,
-                poster: fastPoster(x.poster),
-                rate: x.remarks || '',
-                year: x.year || '',
-              }));
-              break;
-            }
-          } catch {
-            // try next category source
-          }
+      // 1. Home: mirrors TV HomeScreen sections
+      if (cat === 'home') {
+        const wd = todayWeekday();
+        const [m, t, a, s] = await Promise.all([
+          icetvClient.douban('movie', '热门', 12).catch(() => ({ list: [] as DoubanItem[] })),
+          icetvClient
+            .doubanRecommends({ kind: 'tv', format: '电视剧', limit: 12 })
+            .catch(() => ({ list: [] as DoubanItem[] })),
+          icetvClient
+            .bangumiCalendar()
+            .then((days) => bangumiByWeekday(days || [], wd).slice(0, 12))
+            .catch(() => [] as BrowseItemDTO[]),
+          icetvClient
+            .doubanRecommends({ kind: 'tv', format: '综艺', limit: 12 })
+            .catch(() => ({ list: [] as DoubanItem[] })),
+        ]);
+        const data: BrowseResponseDTO = {
+          cat: 'home',
+          sections: [
+            { key: 'movie', title: '热门电影', items: mapDouban(m.list || []) },
+            { key: 'tv', title: '热门剧集', items: mapDouban(t.list || []) },
+            { key: 'anime', title: '每日动漫', items: a },
+            { key: 'show', title: '热门综艺', items: mapDouban(s.list || []) },
+          ].filter((sec) => sec.items.length > 0),
+        };
+        if (data.sections && data.sections.length > 0) {
+          this.browseCache.set(cacheKey, { ts: Date.now(), data });
         }
+        return data;
       }
 
-      if (items.length > 0) {
-        this.browseCache.set(cat, { ts: Date.now(), items });
+      const start = (page - 1) * 30;
+
+      // 2. Source categories: 短剧 / 漫剧
+      if (cat === 'short' || cat === 'manju') {
+        const title = CHANNEL_TITLE[cat];
+        const cfg = await icetvClient.serverConfig();
+        const customCats = (cfg.CustomCategories || []).filter((x) => x.name === title);
+        const secondaryOptions: ChannelOption[] = customCats.map((c) => ({
+          label: c.sourceName || c.query,
+          value: c.query,
+        }));
+        const activeSecondary = params.secondary || secondaryOptions[0]?.value || '';
+        if (!activeSecondary) {
+          return { cat, items: [], secondaryOptions: [], message: `暂无${title}片源` };
+        }
+        const activeSourceName =
+          customCats.find((c) => c.query === activeSecondary)?.sourceName || activeSecondary;
+        const r = await icetvClient.sourceCategory(
+          activeSecondary,
+          params.classId || undefined,
+          page,
+        );
+        const items: BrowseItemDTO[] = (r.items || []).map((it) => ({
+          id: it.id,
+          title: it.title,
+          poster: fastPoster(it.poster),
+          year: it.year || '',
+          rate: it.remarks || '',
+          source: activeSecondary,
+          sourceName: activeSourceName,
+        }));
+        const data: BrowseResponseDTO = {
+          cat,
+          items,
+          secondaryOptions,
+          activeSecondary,
+          classes: (r.classes || []).map((c: any) => ({
+            id: String(c.id ?? c.type_id ?? ''),
+            name: String(c.name ?? c.type_name ?? ''),
+          })),
+          activeClassId: params.classId || '',
+          page,
+          hasMore: (r.pageCount || 1) > page,
+        };
+        if (items.length > 0) this.browseCache.set(cacheKey, { ts: Date.now(), data });
+        return data;
       }
-      return { items };
+
+      // 3. Anime: 每日放送 (weekdays) / 番剧 / 剧场版
+      if (cat === 'anime') {
+        const primaryOptions = PRIMARY_OPTIONS.anime;
+        const activePrimary = params.primary || '每日放送';
+        const activeWeekday = params.weekday || todayWeekday();
+        if (activePrimary === '每日放送') {
+          const days = await icetvClient.bangumiCalendar();
+          const items = bangumiByWeekday(days || [], activeWeekday);
+          const data: BrowseResponseDTO = {
+            cat,
+            items,
+            primaryOptions,
+            activePrimary,
+            weekdayOptions: WEEKDAYS,
+            activeWeekday,
+            page: 1,
+            hasMore: false,
+          };
+          if (items.length > 0) this.browseCache.set(cacheKey, { ts: Date.now(), data });
+          return data;
+        }
+        const r =
+          activePrimary === '番剧'
+            ? await icetvClient.doubanRecommends({
+                kind: 'tv',
+                category: '动画',
+                format: '电视剧',
+                limit: 30,
+                start,
+              })
+            : await icetvClient.doubanRecommends({
+                kind: 'movie',
+                category: '动画',
+                limit: 30,
+                start,
+              });
+        const items = mapDouban(r.list || []);
+        const data: BrowseResponseDTO = {
+          cat,
+          items,
+          primaryOptions,
+          activePrimary,
+          page,
+          hasMore: items.length >= 30,
+        };
+        if (items.length > 0) this.browseCache.set(cacheKey, { ts: Date.now(), data });
+        return data;
+      }
+
+      // 4. Movie / TV / Show: exact parity with TV ChannelScreen primary + secondary filters + pagination
+      const validCat = (cat === 'tv' || cat === 'show' ? cat : 'movie') as 'movie' | 'tv' | 'show';
+      const primaryOptions = PRIMARY_OPTIONS[validCat];
+      const secondaryOptions = SECONDARY_OPTIONS[validCat];
+      const activePrimary =
+        params.primary || (validCat === 'movie' ? '热门' : '最近热门');
+      const activeSecondary =
+        params.secondary || (validCat === 'movie' ? '全部' : validCat);
+
+      let list: DoubanItem[] = [];
+      if (activePrimary === '全部') {
+        const r = await icetvClient.doubanRecommends({
+          kind: validCat === 'show' ? 'tv' : validCat,
+          format: validCat === 'show' ? '综艺' : validCat === 'tv' ? '电视剧' : '',
+          limit: 30,
+          start,
+        });
+        list = r.list || [];
+      } else if (validCat === 'movie') {
+        const r = await icetvClient.doubanCategories({
+          kind: 'movie',
+          category: activePrimary,
+          type: activeSecondary,
+          limit: 30,
+          start,
+        });
+        list = r.list || [];
+      } else {
+        const r = await icetvClient.doubanCategories({
+          kind: 'tv',
+          category: validCat,
+          type: activeSecondary,
+          limit: 30,
+          start,
+        });
+        list = r.list || [];
+      }
+
+      const items = mapDouban(list);
+      const data: BrowseResponseDTO = {
+        cat: validCat,
+        items,
+        primaryOptions,
+        secondaryOptions,
+        activePrimary,
+        activeSecondary,
+        page,
+        hasMore: items.length >= 30,
+      };
+      if (items.length > 0) this.browseCache.set(cacheKey, { ts: Date.now(), data });
+      return data;
     } catch (e: any) {
-      return { items: [], message: `加载失败：${String(e?.message || e)}` };
+      return { cat, items: [], message: `加载失败：${String(e?.message || e)}` };
     }
   }
 

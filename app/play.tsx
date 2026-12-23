@@ -321,7 +321,7 @@ export default function PlayScreen() {
     durRef.current = 0;
 
     if (!currentUrl) return;
-    // Watchdog: if ExoPlayer stays stuck buffering > 8s without onLoad, auto-switch to next available source
+    // Watchdog: if ExoPlayer stays stuck buffering > 14s without onLoad, auto-switch to next available source
     const watchdog = setTimeout(() => {
       if (loadedCurrentUrlRef.current || !canPlayRef.current) return;
       const curVar = variantRef.current;
@@ -351,7 +351,7 @@ export default function PlayScreen() {
       }
       setIsBuffering(false);
       setErrorMsg('视频缓冲超时，请点「测速换源」或切换其他源');
-    }, 8000);
+    }, 14000);
 
     return () => clearTimeout(watchdog);
   }, [currentUrl, retryTick]);
@@ -548,7 +548,7 @@ export default function PlayScreen() {
       }));
       const results = await testStreamsBatch(candidates, {
         concurrency: 6,
-        timeoutMs: isAuto ? 2200 : 2800,
+        timeoutMs: isAuto ? 3400 : 4200,
         isAborted: () => speedRunIdRef.current !== runId,
         onProgress: (k, r) => {
           if (speedRunIdRef.current === runId) {
