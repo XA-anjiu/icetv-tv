@@ -6,7 +6,6 @@ import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import Toast, { ToastConfig } from 'react-native-toast-message';
-import { IceRemoteModal } from '@/components/ice/IceRemoteModal';
 import { IceUpdateModal } from '@/components/ice/IceUpdateModal';
 import { ICE_COLORS } from '@/constants/IceTheme';
 import { iceRemoteService } from '@/services/iceRemote';
@@ -56,8 +55,6 @@ export default function RootLayout() {
   const [updateRelease, setUpdateRelease] = useState<ReleaseInfo | null>(null);
   const [updateVisible, setUpdateVisible] = useState(false);
   const [autoDownloadUpdate, setAutoDownloadUpdate] = useState(false);
-  const [startupQrVisible, setStartupQrVisible] = useState(false);
-  const startupQrShownRef = React.useRef(false);
   const latestReleaseRef = React.useRef<ReleaseInfo | null>(null);
 
   useEffect(() => {
@@ -77,22 +74,6 @@ export default function RootLayout() {
     });
   }, [hydrate]);
 
-  // Show phone remote QR modal once right after cold start; auto-close once phone connects
-  useEffect(() => {
-    if (!hydrated || startupQrShownRef.current) return;
-    startupQrShownRef.current = true;
-    const timer = setTimeout(() => {
-      setStartupQrVisible(true);
-    }, 650);
-    const unsubConn = iceRemoteService.onClientConnect(() => {
-      setStartupQrVisible(false);
-    });
-    return () => {
-      clearTimeout(timer);
-      unsubConn();
-    };
-  }, [hydrated]);
-
   // Always check GitHub Release on every app launch; auto-download & install if newer version exists
   useEffect(() => {
     if (!hydrated) return;
@@ -109,7 +90,6 @@ export default function RootLayout() {
           error: '',
         });
         if (info.hasUpdate) {
-          setStartupQrVisible(false);
           setUpdateRelease(info);
           setAutoDownloadUpdate(true);
           setUpdateVisible(true);
@@ -300,10 +280,6 @@ export default function RootLayout() {
             <Stack.Screen name="+not-found" />
           </Stack>
         </View>
-        <IceRemoteModal
-          visible={startupQrVisible && !updateVisible}
-          onClose={() => setStartupQrVisible(false)}
-        />
         <IceUpdateModal
           visible={updateVisible}
           release={updateRelease}
